@@ -308,8 +308,9 @@ sleep_with_cancel :: proc(ms: int) -> bool {
 	return !is_turn_cancelled()
 }
 
-// call_deepseek_stream sends a streaming request with automatic retries + jittered backoff.
+// call_deepseek_stream sends a streaming request to `api_url` with automatic retries + jittered backoff.
 call_deepseek_stream :: proc(
+	api_url: string,
 	api_key: string,
 	model: string,
 	effort: string,
@@ -320,6 +321,7 @@ call_deepseek_stream :: proc(
 	userdata: rawptr,
 	allocator := context.allocator,
 ) -> Chat_Result {
+	target_url := len(api_url) > 0 ? api_url : DEEPSEEK_API_URL
 	req_body := build_chat_request_json(model, effort, messages, include_tools, true, context.temp_allocator)
 
 	for attempt := 0; attempt <= MAX_API_RETRIES; attempt += 1 {
@@ -335,7 +337,7 @@ call_deepseek_stream :: proc(
 			userdata  = userdata,
 		}
 
-		resp := http_post_json_stream(DEEPSEEK_API_URL, api_key, req_body, sse_handle_line, &acc, 30, context.temp_allocator)
+		resp := http_post_json_stream(target_url, api_key, req_body, sse_handle_line, &acc, 30, context.temp_allocator)
 
 		if resp.cancelled {
 			return Chat_Result{cancelled = true, err = strings.clone("Cancelled by user (Ctrl+C)", allocator)}
@@ -402,6 +404,7 @@ call_deepseek_stream :: proc(
 
 // call_deepseek non-streaming helper (used by compaction) with retries.
 call_deepseek :: proc(
+	api_url: string,
 	api_key: string,
 	model: string,
 	effort: string,
@@ -411,7 +414,7 @@ call_deepseek :: proc(
 	userdata: rawptr = nil,
 	allocator := context.allocator,
 ) -> Chat_Result {
-	return call_deepseek_stream(api_key, model, effort, messages, include_tools, nil, on_log, userdata, allocator)
+	return call_deepseek_stream(api_url, api_key, model, effort, messages, include_tools, nil, on_log, userdata, allocator)
 }
 
 json_int :: proc(obj: json.Object, key: string) -> int {

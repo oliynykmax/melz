@@ -130,3 +130,17 @@ test_parallel_tool_calls_run_concurrently_in_order :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(outs[2], "THREE"), "slot 2 should contain THREE")
 	testing.expect(t, elapsed < 0.65, "3 parallel 0.25s commands should finish well under 0.75s")
 }
+
+@(test)
+test_provider_presets_and_key_requirement :: proc(t: ^testing.T) {
+	cfg := default_config(context.temp_allocator)
+	testing.expect_value(t, cfg.provider, "deepseek")
+	testing.expect(t, provider_requires_key(cfg), "deepseek requires key")
+
+	testing.expect(t, apply_provider(&cfg, "ollama", context.temp_allocator), "ollama preset should exist")
+	testing.expect_value(t, cfg.provider, "ollama")
+	testing.expect(t, !provider_requires_key(cfg), "ollama should not require key")
+
+	testing.expect(t, apply_provider(&cfg, "https://example.com/v1/chat/completions", context.temp_allocator), "custom URL accepted")
+	testing.expect_value(t, cfg.api_url, "https://example.com/v1/chat/completions")
+}

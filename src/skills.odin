@@ -16,14 +16,21 @@ Project_Doc :: struct {
 	content: string,
 }
 
-// discover_skills scans global (~/.config/melz/skills) and project (cfg.skills_dir) for */SKILL.md.
+// discover_skills scans global (~/.agents/skills, ~/.config/melz/skills) and workspace
+// (.agents/skills, cfg.skills_dir) in ascending priority order so project overrides global.
 discover_skills :: proc(cfg: Config, allocator := context.allocator) -> []Skill {
 	skills := make([dynamic]Skill, 0, allocator)
 
+	if home := os.get_env("HOME", context.temp_allocator); len(home) > 0 {
+		agents_global, _ := filepath.join({home, ".agents", "skills"}, context.temp_allocator)
+		scan_skills_dir(agents_global, &skills, allocator)
+	}
 	if home_cfg, err := os.user_config_dir(context.temp_allocator); err == nil {
 		global_dir, _ := filepath.join({home_cfg, "melz", "skills"}, context.temp_allocator)
 		scan_skills_dir(global_dir, &skills, allocator)
 	}
+
+	scan_skills_dir(".agents/skills", &skills, allocator)
 
 	if len(cfg.skills_dir) > 0 {
 		scan_skills_dir(cfg.skills_dir, &skills, allocator)
@@ -32,15 +39,25 @@ discover_skills :: proc(cfg: Config, allocator := context.allocator) -> []Skill 
 	return skills[:]
 }
 
-// discover_project_instructions walks up from CWD (stopping at git root or $HOME)
-// looking for AGENTS.md, CLAUDE.md, and .melz/instructions.md.
+// discover_project_instructions loads global (~/.agents/AGENTS.md, ~/.config/melz/AGENTS.md)
+// then walks up from CWD (stopping at git root or $HOME) for AGENTS.md, CLAUDE.md, and .melz/instructions.md.
 discover_project_instructions :: proc(allocator := context.allocator) -> []Project_Doc {
 	docs := make([dynamic]Project_Doc, 0, allocator)
+	home := os.get_env("HOME", context.temp_allocator)
+
+	if len(home) > 0 {
+		g1, _ := filepath.join({home, ".agents", "AGENTS.md"}, context.temp_allocator)
+		append_instruction_file(&docs, g1, allocator)
+	}
+	if home_cfg, cerr := os.user_config_dir(context.temp_allocator); cerr == nil {
+		g2, _ := filepath.join({home_cfg, "melz", "AGENTS.md"}, context.temp_allocator)
+		append_instruction_file(&docs, g2, allocator)
+	}
+
 	cwd, err := os.get_working_directory(context.temp_allocator)
 	if err != nil || len(cwd) == 0 {
-		return nil
+		return docs[:]
 	}
-	home := os.get_env("HOME", context.temp_allocator)
 
 	candidates := [?]string{"AGENTS.md", "CLAUDE.md", ".melz/instructions.md"}
 
@@ -48,16 +65,7 @@ discover_project_instructions :: proc(allocator := context.allocator) -> []Proje
 	for _ in 0 ..< 12 {
 		for name in candidates {
 			full, _ := filepath.join({dir, name}, context.temp_allocator)
-			if data, rerr := os.read_entire_file(full, context.temp_allocator); rerr == nil && len(data) > 0 {
-				content := strings.trim_space(string(data))
-				if len(content) > 12_000 {
-					content = fmt.tprintf("%s\n... [truncated]", content[:12_000])
-				}
-				append(&docs, Project_Doc{
-					path    = strings.clone(full, allocator),
-					content = strings.clone(content, allocator),
-				})
-			}
+			append_instruction_file(&docs, full, allocator)
 		}
 
 		// Stop at git root or $HOME
@@ -73,6 +81,20 @@ discover_project_instructions :: proc(allocator := context.allocator) -> []Proje
 	}
 
 	return docs[:]
+}
+
+@(private = "file")
+append_instruction_file :: proc(docs: ^[dynamic]Project_Doc, path: string, allocator := context.allocator) {
+	if data, rerr := os.read_entire_file(path, context.temp_allocator); rerr == nil && len(data) > 0 {
+		content := strings.trim_space(string(data))
+		if len(content) > 12_000 {
+			content = fmt.tprintf("%s\n... [truncated]", content[:12_000])
+		}
+		append(docs, Project_Doc{
+			path    = strings.clone(path, allocator),
+			content = strings.clone(content, allocator),
+		})
+	}
 }
 
 @(private = "file")

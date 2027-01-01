@@ -358,7 +358,7 @@ compact_session :: proc(
 	}
 	append(&compact_msgs, Message{role = "user", content = prompt})
 
-	res := call_deepseek(api_key, sess.model, "low", compact_msgs[:], false, allocator = context.temp_allocator)
+	res := call_deepseek(cfg.api_url, api_key, sess.model, "low", compact_msgs[:], false, allocator = context.temp_allocator)
 	if len(res.err) > 0 {
 		return "", strings.clone(res.err, allocator)
 	}

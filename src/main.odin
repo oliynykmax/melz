@@ -5,31 +5,44 @@ import "core:os"
 import "core:strings"
 
 print_cli_help :: proc() {
-	fmt.println("melz — Odin AI Harness (deepseek-flash, bash + codemode, MCP, subagents)")
+	fmt.println("melz — Odin AI Harness (multi-provider, bash + codemode, MCP, subagents, ACP)")
 	fmt.println("")
 	fmt.println("Usage:")
 	fmt.println("  melz                              Start interactive TUI session")
 	fmt.println("  melz init                         Scaffold .melz/config.json, skills/, sessions/")
-	fmt.println("  melz resume [session-id]          Resume latest or specific saved session")
+	fmt.println("  melz resume [id-or-prefix]        Resume latest or matching saved session")
 	fmt.println("  melz sessions                     List saved sessions")
+	fmt.println("  melz doctor                       Run environment, key, skills, and MCP diagnostics")
+	fmt.println("  melz status [--json]              Show active configuration and runtime status")
+	fmt.println("  melz acp                          Start Agent Client Protocol (ACP) stdio server")
 	fmt.println("  melz mcp <list|tools|call|...>    Query configured stdio MCP servers")
 	fmt.println("  melz subagent <spawn|send|...>    Manage persistent multi-turn subagents")
-	fmt.println("  melz -p <prompt> [--json]         Run a single prompt headlessly (CI-usable exit code)")
+	fmt.println("  melz -p [prompt] [--json]         Headless single-shot (also reads piped stdin)")
 	fmt.println("")
 	fmt.println("Flags:")
 	fmt.println("  -c, --continue                    Resume the latest session")
-	fmt.println("  -p, --prompt <text>               Run single-shot headless prompt (does not clutter sessions)")
-	fmt.println("  --json                            Emit structured JSON output in -p mode")
+	fmt.println("  -p, --prompt [text]               Run single-shot headless prompt (combines with piped stdin)")
+	fmt.println("  --json                            Emit structured JSON output in -p / status mode")
 	fmt.println("  --save                            Also persist session in -p mode")
+	fmt.println("  --provider <name|url>             Override provider (deepseek, openrouter, openai, ollama, or URL)")
+	fmt.println("  --api-url <url>                   Override OpenAI-compatible chat completions URL")
 	fmt.println("  --model <name>                    Override model (default: deepseek-flash)")
 	fmt.println("  --effort <level>                  Override reasoning effort (none|low|medium|high)")
 	fmt.println("  -h, --help                        Show this help")
 }
 
+@(private = "file")
+read_piped_stdin :: proc(allocator := context.allocator) -> string {
+	if os.is_tty(os.stdin) do return ""
+	data, err := os.read_entire_file(os.stdin, allocator)
+	if err != nil do return ""
+	return strings.trim_space(string(data))
+}
+
 main :: proc() {
 	args := os.args[1:]
 
-	// Handle subcommands that don't require an API key
+	// Handle subcommands that don't require the interactive loop
 	if len(args) > 0 {
 		switch args[0] {
 		case "init":
@@ -37,6 +50,19 @@ main :: proc() {
 			return
 		case "-h", "--help", "help":
 			print_cli_help()
+			return
+		case "doctor":
+			cfg := load_config()
+			cmd_doctor(cfg)
+			return
+		case "status":
+			cfg := load_config()
+			json_flag := len(args) > 1 && args[1] == "--json"
+			cmd_status(cfg, json_flag)
+			return
+		case "acp":
+			cfg := load_config()
+			cmd_acp(cfg)
 			return
 		case "sessions":
 			cfg := load_config()
@@ -68,9 +94,12 @@ main :: proc() {
 
 	do_resume := false
 	resume_id := ""
+	headless_mode := false
 	headless_prompt := ""
 	json_mode := false
 	save_headless := false
+	provider_override := ""
+	api_url_override := ""
 	model_override := ""
 	effort_override := ""
 
@@ -86,17 +115,25 @@ main :: proc() {
 		case "-c", "--continue":
 			do_resume = true
 		case "-p", "--prompt":
-			if i + 1 < len(args) {
+			headless_mode = true
+			if i + 1 < len(args) && !strings.has_prefix(args[i + 1], "-") {
 				i += 1
 				headless_prompt = args[i]
-			} else {
-				fmt.eprintln("Error: -p requires a prompt string")
-				os.exit(1)
 			}
 		case "--json":
 			json_mode = true
 		case "--save":
 			save_headless = true
+		case "--provider":
+			if i + 1 < len(args) {
+				i += 1
+				provider_override = args[i]
+			}
+		case "--api-url":
+			if i + 1 < len(args) {
+				i += 1
+				api_url_override = args[i]
+			}
 		case "--model":
 			if i + 1 < len(args) {
 				i += 1
@@ -114,13 +151,24 @@ main :: proc() {
 		}
 	}
 
+	if len(provider_override) > 0 {
+		if !apply_provider(&cfg, provider_override) {
+			fmt.eprintf("Error: unknown provider '%s'\n", provider_override)
+			os.exit(1)
+		}
+	}
+	if len(api_url_override) > 0 do cfg.api_url = api_url_override
 	if len(model_override) > 0 do cfg.model = model_override
 	if len(effort_override) > 0 do cfg.effort = effort_override
 
-	sec, ok_key := load_api_key()
-	if !ok_key {
-		print_secret_setup_help()
-		os.exit(1)
+	sec := Secret_Result{}
+	if provider_requires_key(cfg) {
+		loaded_sec, ok_key := load_api_key()
+		if !ok_key {
+			print_secret_setup_help()
+			os.exit(1)
+		}
+		sec = loaded_sec
 	}
 	defer wipe_secret(&sec.key)
 
@@ -144,14 +192,26 @@ main :: proc() {
 		sess = new_session(cfg, sys_prompt)
 	}
 
-	if len(headless_prompt) > 0 {
+	if headless_mode {
+		piped := read_piped_stdin(context.temp_allocator)
+		final_prompt := headless_prompt
+		if len(piped) > 0 && len(headless_prompt) > 0 {
+			final_prompt = fmt.tprintf("%s\n\n%s", headless_prompt, piped)
+		} else if len(piped) > 0 {
+			final_prompt = piped
+		}
+		if len(final_prompt) == 0 {
+			fmt.eprintln("Error: -p requires a prompt argument or piped stdin")
+			os.exit(1)
+		}
+
 		should_save := do_resume || save_headless
 		hooks := Turn_Hooks{}
 		if !json_mode {
 			hooks.on_log = stderr_log_proc
 			hooks.on_assistant_msg = headless_assistant_proc
 		}
-		res := run_agent_turn(&sess, sec.key, cfg, headless_prompt, should_save, hooks)
+		res := run_agent_turn(&sess, sec.key, cfg, final_prompt, should_save, hooks)
 		if json_mode {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "{{\"ok\":%v,\"content\":", res.ok)

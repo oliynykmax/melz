@@ -78,6 +78,7 @@ run_agent_turn :: proc(
 		}
 
 		res := call_deepseek_stream(
+			cfg.api_url,
 			api_key,
 			sess.model,
 			sess.effort,

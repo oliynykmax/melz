@@ -196,7 +196,9 @@ http_post_json_impl :: proc(
 	if streaming {
 		headers = curl_slist_append(headers, "Accept: text/event-stream")
 	}
-	headers = curl_slist_append(headers, auth_c)
+	if len(api_key) > 0 {
+		headers = curl_slist_append(headers, auth_c)
+	}
 	defer curl_slist_free_all(headers)
 
 	resp_buf := strings.builder_make(allocator)
