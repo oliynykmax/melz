@@ -25,7 +25,6 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/subagent", "<task>",            "Run an isolated subagent",                     true},
 	{"/skills",   "",                  "List discovered SKILL.md skills",              false},
 	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
-	{"/sessions", "",                  "List saved sessions",                          false},
 	{"/resume",   "[id]",              "Resume latest or matching session",            true},
 	{"/effort",   "[none|low|med|hi]", "Cycle or set reasoning effort (Shift+Tab)",       true},
 	{"/model",    "<name>",            "Switch active model",                          true},
@@ -257,7 +256,7 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 
 	case "/skills":
 		if len(app.skills) == 0 {
-			renderer_commit(&app.renderer, "No skills found. Run `melz init` or add SKILL.md under .melz/skills/<name>/SKILL.md.")
+			renderer_commit(&app.renderer, "No skills found. Add SKILL.md under .melz/skills/<name>/SKILL.md or .agents/skills/<name>/SKILL.md.")
 		} else {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "%sLoaded Skills (%d):%s", C_BOLD, len(app.skills), C_RESET)
@@ -299,26 +298,6 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 				})
 				save_session(sess, cfg^)
 			}
-		}
-
-	case "/sessions":
-		sums := list_session_summaries(cfg^, context.temp_allocator)
-		if len(sums) == 0 {
-			renderer_commit(&app.renderer, "No saved sessions.")
-		} else {
-			b := strings.builder_make(context.temp_allocator)
-			fmt.sbprintf(&b, "%sSaved Sessions (newest first):%s", C_BOLD, C_RESET)
-			for s in sums {
-				marker := s.id == sess.id ? "* " : "  "
-				if len(s.title) > 0 {
-					fmt.sbprintf(&b, "\n%s%s%-20s%s %s(%d msgs · %d tok)%s  %s",
-						marker, C_CYAN, s.id, C_RESET, C_DIM, s.msg_count, s.total_tokens, C_RESET, s.title)
-				} else {
-					fmt.sbprintf(&b, "\n%s%s%-20s%s %s(%d msgs · %d tok)%s",
-						marker, C_CYAN, s.id, C_RESET, C_DIM, s.msg_count, s.total_tokens, C_RESET)
-				}
-			}
-			renderer_commit(&app.renderer, strings.to_string(b))
 		}
 
 	case "/resume":

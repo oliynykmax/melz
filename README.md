@@ -38,8 +38,6 @@ odin run build.odin -file -- debug     # debug build
 
 ```bash
 melz                          # start interactive TUI
-melz init                     # scaffold .melz/config.json, skills/, sessions/
-melz sessions                 # list saved sessions (newest first)
 melz resume [id-or-prefix]    # resume latest or matching session (or `melz -c`)
 melz usage [--json] [id]      # show API token usage & estimated USD spend
 melz doctor                   # run environment, key, skills, and MCP diagnostics
@@ -57,7 +55,7 @@ melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
 - **`!<cmd>`** — shell mode (yellow box, executes directly in `bash`, zero API tokens)
 - **While busy**: type normally to **queue** for next turn; prefix with **`><msg>`** or `/steer <msg>` to **steer** mid-turn; **`Ctrl+C`** cancels the active turn
 - **Editing**: `↑`/`↓` history, `Ctrl+←/→` word nav, `Shift+←/→` select (auto-copies via OSC 52), `Ctrl+J` / `Alt+Enter` multiline, `2×Ctrl+C` or `Ctrl+D` to exit
-- **Key commands**: `/compact [focus]`, `/usage`, `/expand [n|all|off]`, `/undo`, `/diff`, `/copy`, `/subagent <task>`, `/skills`, `/mcp`, `/sessions`, `/resume [prefix]`, `/effort`, `/model`
+- **Key commands**: `/compact [focus]`, `/usage`, `/expand [n|all|off]`, `/undo`, `/diff`, `/copy`, `/subagent <task>`, `/skills`, `/mcp`, `/resume [prefix]`, `/effort`, `/model`
 
 ## Configuration (`.melz/config.json` & `~/.config/melz/config.json`)
 
@@ -79,7 +77,7 @@ melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.odin` | CLI entry point, subcommands (`init`, `sessions`, `resume`, `mcp`, `subagent`, `-p --json`) |
+| `src/main.odin` | CLI entry point, subcommands (`resume`, `usage`, `doctor`, `status`, `acp`, `mcp`, `subagent`, `-p --json`) |
 | `src/agent.odin` | Canonical agent loop (`run_agent_turn`) + `Turn_Hooks` |
 | `src/api.odin` | DeepSeek SSE streaming client, retries with jitter, `write_messages_json` |
 | `src/curl.odin` | `libcurl` FFI, low-speed stall detection, Ctrl+C cancellation |

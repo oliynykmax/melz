@@ -9,9 +9,7 @@ print_cli_help :: proc() {
 	fmt.println("")
 	fmt.println("Usage:")
 	fmt.println("  melz                              Start interactive TUI session")
-	fmt.println("  melz init                         Scaffold .melz/config.json, skills/, sessions/")
 	fmt.println("  melz resume [id-or-prefix]        Resume latest or matching saved session")
-	fmt.println("  melz sessions                     List saved sessions")
 	fmt.println("  melz usage [--json] [id]          Show API token usage & estimated USD spend")
 	fmt.println("  melz doctor                       Run environment, key, skills, and MCP diagnostics")
 	fmt.println("  melz status [--json]              Show active configuration and runtime status")
@@ -44,9 +42,6 @@ main :: proc() {
 	// Handle subcommands that don't require the interactive loop
 	if len(args) > 0 {
 		switch args[0] {
-		case "init":
-			cmd_init()
-			return
 		case "-h", "--help", "help":
 			print_cli_help()
 			return
@@ -66,21 +61,6 @@ main :: proc() {
 		case "acp":
 			cfg := load_config()
 			cmd_acp(cfg)
-			return
-		case "sessions":
-			cfg := load_config()
-			sums := list_session_summaries(cfg)
-			if len(sums) == 0 {
-				fmt.println("No saved sessions.")
-			} else {
-				for s in sums {
-					if len(s.title) > 0 {
-						fmt.printf("%-20s  (%d msgs · %d tok)  %s\n", s.id, s.msg_count, s.total_tokens, s.title)
-					} else {
-						fmt.printf("%-20s  (%d msgs · %d tok)\n", s.id, s.msg_count, s.total_tokens)
-					}
-				}
-			}
 			return
 		case "mcp":
 			cfg := load_config()
