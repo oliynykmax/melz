@@ -11,7 +11,7 @@ A fast, minimal, native AI coding harness written in [Odin](https://odin-lang.or
 
 ## Requirements
 
-- Odin (`dev-2026-12` or newer) + `clang` + `libcurl` + `quickjs-ng`
+- Odin (`dev-2026-12` or newer) + `clang` + `libcurl` (QuickJS-NG is vendored and statically linked into the binary)
 - `keyctl` (recommended for Linux kernel keyring storage)
 
 ## Build & Install

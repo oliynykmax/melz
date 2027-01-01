@@ -8,7 +8,10 @@ import "core:os"
 import "core:strings"
 import "core:time"
 
-foreign import qjs "system:qjs"
+foreign import qjs {
+	"../vendor/quickjs/libqjs.a",
+	"system:m",
+}
 
 @(private = "file")
 JSRuntime :: struct {}
