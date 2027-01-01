@@ -29,7 +29,6 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/resume",   "[id]",              "Resume latest or matching session",            true},
 	{"/effort",   "<none|low|med|hi>", "Set reasoning effort level",                   true},
 	{"/model",    "<name>",            "Switch active model",                          true},
-	{"/provider", "[name|url]",        "Switch provider (deepseek/openrouter/openai/ollama)", true},
 	{"/doctor",   "",                  "Run environment & MCP health check",           false},
 	{"/thinking", "",                  "Toggle displaying model thinking",             false},
 	{"/config",   "",                  "Print active configuration",                   false},
@@ -322,16 +321,6 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 			renderer_commit(&app.renderer, fmt.tprintf("Current model: %s. Usage: /model <model-name>", sess.model))
 		}
 
-	case "/provider":
-		if len(arg) == 0 {
-			renderer_commit(&app.renderer, fmt.tprintf("Current provider: %s (%s). Presets: deepseek, openrouter, openai, ollama, or https://...", cfg.provider, cfg.api_url))
-		} else if apply_provider(cfg, arg) {
-			sess.model = strings.clone(cfg.model)
-			renderer_commit(&app.renderer, fmt.tprintf("Switched provider to %s%s%s (%s · model %s).", C_CYAN, cfg.provider, C_RESET, cfg.api_url, sess.model))
-		} else {
-			renderer_commit(&app.renderer, fmt.tprintf("%sUnknown provider '%s'.%s Use deepseek, openrouter, openai, ollama, or a full URL.", C_RED, arg, C_RESET))
-		}
-
 	case "/doctor":
 		renderer_commit(&app.renderer, format_doctor_report(cfg^, context.temp_allocator))
 
@@ -342,14 +331,12 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 	case "/config":
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "%sActive Config:%s\n", C_BOLD, C_RESET)
-		fmt.sbprintf(&b, "  provider:              %s (%s)\n", cfg.provider, cfg.api_url)
 		fmt.sbprintf(&b, "  model:                 %s\n", sess.model)
 		fmt.sbprintf(&b, "  effort:                %s\n", sess.effort)
 		fmt.sbprintf(&b, "  max_context_tokens:    %d\n", cfg.max_context_tokens)
 		fmt.sbprintf(&b, "  compact_threshold_pct: %d%%\n", cfg.compact_threshold_pct)
 		fmt.sbprintf(&b, "  show_thinking:         %v\n", cfg.show_thinking)
 		fmt.sbprintf(&b, "  clear_on_start:        %v\n", cfg.clear_on_start)
-		fmt.sbprintf(&b, "  max_tool_steps:        %d\n", cfg.max_tool_steps)
 		fmt.sbprintf(&b, "  sessions_dir:          %s\n", cfg.sessions_dir)
 		fmt.sbprintf(&b, "  skills_dir:            %s\n", cfg.skills_dir)
 		fmt.sbprintf(&b, "  subagents_dir:         %s\n", cfg.subagents_dir)

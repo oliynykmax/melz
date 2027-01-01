@@ -11,79 +11,18 @@ Mcp_Server_Config :: struct {
 	command: []string,
 }
 
-Provider_Config :: struct {
-	name:          string,
-	api_url:       string,
-	default_model: string,
-	no_key:        bool,
-}
-
 Config :: struct {
-	provider:              string,
-	api_url:               string,
 	model:                 string,
 	effort:                string, // "none", "low", "medium", "high"
 	max_context_tokens:    int,
 	compact_threshold_pct: int,    // auto-compact when prompt_tokens >= pct% of max_context_tokens (0 = off)
 	show_thinking:         bool,
 	clear_on_start:        bool,
-	max_tool_steps:        int,
 	system_prompt:         string,
 	sessions_dir:          string,
 	skills_dir:            string,
 	subagents_dir:         string,
 	mcp_servers:           [dynamic]Mcp_Server_Config,
-	providers:             [dynamic]Provider_Config,
-}
-
-builtin_provider :: proc(name: string) -> (Provider_Config, bool) {
-	switch strings.to_lower(name, context.temp_allocator) {
-	case "deepseek":
-		return Provider_Config{name = "deepseek", api_url = DEEPSEEK_API_URL, default_model = "deepseek-flash"}, true
-	case "openrouter":
-		return Provider_Config{name = "openrouter", api_url = "https://openrouter.ai/api/v1/chat/completions", default_model = "deepseek/deepseek-chat"}, true
-	case "openai":
-		return Provider_Config{name = "openai", api_url = "https://api.openai.com/v1/chat/completions", default_model = "gpt-5"}, true
-	case "ollama":
-		return Provider_Config{name = "ollama", api_url = "http://localhost:11434/v1/chat/completions", default_model = "qwen2.5-coder:14b", no_key = true}, true
-	}
-	return {}, false
-}
-
-apply_provider :: proc(cfg: ^Config, name: string, allocator := context.allocator) -> bool {
-	// Check custom configured providers first
-	for p in cfg.providers {
-		if p.name == name {
-			cfg.provider = strings.clone(p.name, allocator)
-			cfg.api_url = strings.clone(p.api_url, allocator)
-			if len(p.default_model) > 0 do cfg.model = strings.clone(p.default_model, allocator)
-			return true
-		}
-	}
-	// Check built-in presets
-	if p, ok := builtin_provider(name); ok {
-		cfg.provider = strings.clone(p.name, allocator)
-		cfg.api_url = strings.clone(p.api_url, allocator)
-		if len(p.default_model) > 0 do cfg.model = strings.clone(p.default_model, allocator)
-		return true
-	}
-	// Allow passing a raw https:// or http:// URL directly
-	if strings.has_prefix(name, "http://") || strings.has_prefix(name, "https://") {
-		cfg.provider = strings.clone("custom", allocator)
-		cfg.api_url = strings.clone(name, allocator)
-		return true
-	}
-	return false
-}
-
-provider_requires_key :: proc(cfg: Config) -> bool {
-	for p in cfg.providers {
-		if p.name == cfg.provider do return !p.no_key
-	}
-	if p, ok := builtin_provider(cfg.provider); ok {
-		return !p.no_key
-	}
-	return !strings.has_prefix(cfg.api_url, "http://localhost") && !strings.has_prefix(cfg.api_url, "http://127.0.0.1")
 }
 
 default_config :: proc(allocator := context.allocator) -> Config {
@@ -97,15 +36,12 @@ default_config :: proc(allocator := context.allocator) -> Config {
 	}
 
 	return Config{
-		provider              = strings.clone("deepseek", allocator),
-		api_url               = strings.clone(DEEPSEEK_API_URL, allocator),
 		model                 = strings.clone(DEFAULT_MODEL, allocator),
 		effort                = strings.clone("medium", allocator),
 		max_context_tokens    = 200_000, // practical compaction ceiling (model supports 1M)
 		compact_threshold_pct = 80,
 		show_thinking         = false,
 		clear_on_start        = true,
-		max_tool_steps        = 200,
 		system_prompt         = strings.clone(
 			"You are melz, a fast, pragmatic coding agent running in a local workspace with full access (no permission prompts).\n" +
 			"You have two tools:\n" +
@@ -122,7 +58,6 @@ default_config :: proc(allocator := context.allocator) -> Config {
 		skills_dir            = strings.clone(".melz/skills", allocator),
 		subagents_dir         = strings.clone(".melz/subagents", allocator),
 		mcp_servers           = make([dynamic]Mcp_Server_Config, 0, allocator),
-		providers             = make([dynamic]Provider_Config, 0, allocator),
 	}
 }
 
@@ -153,12 +88,6 @@ overlay_config_file :: proc(cfg: ^Config, path: string, allocator := context.all
 	obj, ok := parsed.(json.Object)
 	if !ok do return
 
-	if v, ok_v := json_str(obj, "provider"); ok_v && len(v) > 0 {
-		_ = apply_provider(cfg, v, allocator)
-	}
-	if v, ok_v := json_str(obj, "api_url"); ok_v && len(v) > 0 {
-		cfg.api_url = strings.clone(v, allocator)
-	}
 	if v, ok_v := json_str(obj, "model"); ok_v && len(v) > 0 {
 		cfg.model = strings.clone(v, allocator)
 	}
@@ -185,10 +114,6 @@ overlay_config_file :: proc(cfg: ^Config, path: string, allocator := context.all
 		v := json_int(obj, "compact_threshold_pct")
 		if v >= 0 && v <= 100 do cfg.compact_threshold_pct = v
 	}
-	if _, exists := obj["max_tool_steps"]; exists {
-		v := json_int(obj, "max_tool_steps")
-		if v > 0 do cfg.max_tool_steps = v
-	}
 	if bv, exists := obj["show_thinking"]; exists {
 		if b, is_b := bv.(json.Boolean); is_b {
 			cfg.show_thinking = bool(b)
@@ -197,25 +122,6 @@ overlay_config_file :: proc(cfg: ^Config, path: string, allocator := context.all
 	if bv, exists := obj["clear_on_start"]; exists {
 		if b, is_b := bv.(json.Boolean); is_b {
 			cfg.clear_on_start = bool(b)
-		}
-	}
-
-	// Parse custom providers: { "name": { "api_url": "...", "default_model": "...", "no_key": false } }
-	if prov_obj, ok_p := obj["providers"].(json.Object); ok_p {
-		for pname, pval in prov_obj {
-			po, ok_po := pval.(json.Object)
-			if !ok_po do continue
-			url_s, ok_u := json_str(po, "api_url")
-			if !ok_u || len(url_s) == 0 do continue
-			def_m, _ := json_str(po, "default_model")
-			no_k := false
-			if nk, ok_nk := po["no_key"].(json.Boolean); ok_nk do no_k = bool(nk)
-			append(&cfg.providers, Provider_Config{
-				name          = strings.clone(pname, allocator),
-				api_url       = strings.clone(url_s, allocator),
-				default_model = strings.clone(def_m, allocator),
-				no_key        = no_k,
-			})
 		}
 	}
 
@@ -256,12 +162,6 @@ overlay_config_file :: proc(cfg: ^Config, path: string, allocator := context.all
 save_config :: proc(cfg: Config, path: string) -> bool {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, "{\n")
-	strings.write_string(&b, `  "provider": `)
-	write_json_string(&b, cfg.provider)
-	strings.write_string(&b, ",\n")
-	strings.write_string(&b, `  "api_url": `)
-	write_json_string(&b, cfg.api_url)
-	strings.write_string(&b, ",\n")
 	strings.write_string(&b, `  "model": `)
 	write_json_string(&b, cfg.model)
 	strings.write_string(&b, ",\n")
@@ -272,7 +172,6 @@ save_config :: proc(cfg: Config, path: string) -> bool {
 	fmt.sbprintf(&b, "  \"compact_threshold_pct\": %d,\n", cfg.compact_threshold_pct)
 	fmt.sbprintf(&b, "  \"show_thinking\": %v,\n", cfg.show_thinking)
 	fmt.sbprintf(&b, "  \"clear_on_start\": %v,\n", cfg.clear_on_start)
-	fmt.sbprintf(&b, "  \"max_tool_steps\": %d,\n", cfg.max_tool_steps)
 	strings.write_string(&b, `  "sessions_dir": `)
 	write_json_string(&b, cfg.sessions_dir)
 	strings.write_string(&b, ",\n")

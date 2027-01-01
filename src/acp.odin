@@ -13,19 +13,13 @@ import "core:strings"
 //   - session/prompt  (streams `session/update` notifications for agent_message_chunk & tool_call)
 //   - session/cancel
 cmd_acp :: proc(cfg: Config) {
-	api_key := ""
-	if provider_requires_key(cfg) {
-		sec, ok := load_api_key()
-		if !ok {
-			acp_write_error("null", -32001, "No API key available (configure keyctl, fnox, or key file)")
-			os.exit(1)
-		}
-		api_key = sec.key
+	sec, ok := load_api_key()
+	if !ok {
+		acp_write_error("null", -32001, "No API key available (configure keyctl, fnox, or key file)")
+		os.exit(1)
 	}
-	defer if len(api_key) > 0 {
-		k := api_key
-		wipe_secret(&k)
-	}
+	defer wipe_secret(&sec.key)
+	api_key := sec.key
 
 	http_init()
 	defer http_shutdown()

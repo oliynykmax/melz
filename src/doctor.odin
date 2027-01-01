@@ -22,12 +22,9 @@ format_doctor_report :: proc(cfg: Config, allocator := context.temp_allocator) -
 	b := strings.builder_make(allocator)
 	fmt.sbprintf(&b, "%smelz doctor%s\n", C_BOLD, C_RESET)
 
-	// 1. Provider & secret
-	fmt.sbprintf(&b, "  provider:     %s (%s)\n", cfg.provider, cfg.api_url)
+	// 1. Model & secret
 	fmt.sbprintf(&b, "  model:        %s (effort: %s)\n", cfg.model, cfg.effort)
-	if !provider_requires_key(cfg) {
-		fmt.sbprintf(&b, "  api key:      %sok%s (not required for %s)\n", C_GREEN, C_RESET, cfg.provider)
-	} else if sec, ok := load_api_key(context.temp_allocator); ok {
+	if sec, ok := load_api_key(context.temp_allocator); ok {
 		key_tmp := sec.key
 		wipe_secret(&key_tmp, context.temp_allocator)
 		fmt.sbprintf(&b, "  api key:      %sok%s (%s)\n", C_GREEN, C_RESET, secret_source_label(sec.source))
@@ -76,9 +73,7 @@ cmd_doctor :: proc(cfg: Config) {
 
 cmd_status :: proc(cfg: Config, json_out: bool) {
 	sec_label := "none"
-	if !provider_requires_key(cfg) {
-		sec_label = "not-required"
-	} else if sec, ok := load_api_key(context.temp_allocator); ok {
+	if sec, ok := load_api_key(context.temp_allocator); ok {
 		key_tmp := sec.key
 		wipe_secret(&key_tmp, context.temp_allocator)
 		sec_label = secret_source_label(sec.source)
@@ -90,7 +85,6 @@ cmd_status :: proc(cfg: Config, json_out: bool) {
 	git_s := git_status_summary(context.temp_allocator)
 
 	if !json_out {
-		fmt.printf("provider:     %s (%s)\n", cfg.provider, cfg.api_url)
 		fmt.printf("model:        %s (%s)\n", cfg.model, cfg.effort)
 		fmt.printf("secret:       %s\n", sec_label)
 		fmt.printf("sessions_dir: %s (%d saved)\n", cfg.sessions_dir, len(sessions))
@@ -102,11 +96,7 @@ cmd_status :: proc(cfg: Config, json_out: bool) {
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"provider":`)
-	write_json_string(&b, cfg.provider)
-	strings.write_string(&b, `,"api_url":`)
-	write_json_string(&b, cfg.api_url)
-	strings.write_string(&b, `,"model":`)
+	strings.write_string(&b, `{"model":`)
 	write_json_string(&b, cfg.model)
 	strings.write_string(&b, `,"effort":`)
 	write_json_string(&b, cfg.effort)

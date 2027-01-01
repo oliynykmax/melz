@@ -65,7 +65,7 @@ run_agent_turn :: proc(
 	last_content := ""
 	total_turn_usage := Usage{}
 
-	for step := 0; cfg.max_tool_steps <= 0 || step < cfg.max_tool_steps; step += 1 {
+	for {
 		if is_turn_cancelled() {
 			return Turn_Result{ok = false, cancelled = true, err = "Cancelled by user", usage = total_turn_usage}
 		}
@@ -78,7 +78,6 @@ run_agent_turn :: proc(
 		}
 
 		res := call_deepseek_stream(
-			cfg.api_url,
 			api_key,
 			sess.model,
 			sess.effort,
@@ -152,11 +151,6 @@ run_agent_turn :: proc(
 
 		return Turn_Result{ok = true, content = last_content, usage = total_turn_usage}
 	}
-
-	if hooks.on_log != nil {
-		hooks.on_log(fmt.tprintf("%s[warn]%s Reached max_tool_steps (%d).", C_YELLOW, C_RESET, cfg.max_tool_steps), hooks.userdata)
-	}
-	return Turn_Result{ok = true, content = last_content, usage = total_turn_usage}
 }
 
 @(private = "file")

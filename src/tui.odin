@@ -39,10 +39,19 @@ Tui_App :: struct {
 	sec_src:         Secret_Source,
 	iq:              ^Input_Queue,
 
-	tool_log:        [dynamic]Tool_Record,
-	expand_all:      bool,
-	last_snapshot:   Git_Snapshot,
-	last_assistant:  string,
+	tool_log:          [dynamic]Tool_Record,
+	expand_all:        bool,
+	last_snapshot:     Git_Snapshot,
+	last_assistant:    string,
+
+	// Consecutive tool-call streak folding (prevents 100-line tool walls in scrollback)
+	streak_count:      int,
+	streak_first_id:   int,
+	streak_last_id:    int,
+	streak_errors:     int,
+	streak_last_name:  string,
+	streak_last_label: string,
+	streak_last_lines: int,
 
 	// Live region state (protected by ui_mu)
 	ed_text:            string,
@@ -428,6 +437,11 @@ tui_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
 			app.status_text = strings.clone("thinking…")
 		}
 	case .Content:
+		if app.streak_count > 0 {
+			sync.mutex_unlock(&app.ui_mu)
+			tui_flush_tool_streak(app)
+			sync.mutex_lock(&app.ui_mu)
+		}
 		if app.status_text != "writing…" {
 			delete(app.status_text)
 			app.status_text = strings.clone("writing…")
@@ -468,10 +482,49 @@ tui_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
 	}
 }
 
+format_tool_streak_line :: proc(
+	count, first_id, last_id, errors, last_lines: int,
+	last_name, last_label: string,
+) -> string {
+	if count <= 0 do return ""
+	icon := errors == 0 ? fmt.tprintf("%s▸%s", C_GREEN, C_RESET) : fmt.tprintf("%s▸%s", C_RED, C_RESET)
+	if count == 1 {
+		name_col := last_name == "codemode" ? C_BLUE : C_CYAN
+		return fmt.tprintf("  %s %s%s%s  %s  %s(%dL · #%d)%s",
+			icon, name_col, last_name, C_RESET, last_label, C_DIM, last_lines, last_id, C_RESET)
+	}
+	err_part := errors > 0 ? fmt.tprintf(" · %s%d err%s", C_RED, errors, C_DIM) : ""
+	return fmt.tprintf("  %s %s%d tools%s  %s(#%d–#%d%s · latest: %s · /expand)%s",
+		icon, C_CYAN, count, C_RESET, C_DIM, first_id, last_id, err_part, clamp_plain(last_label, 38), C_RESET)
+}
+
+@(private = "file")
+tui_flush_tool_streak :: proc(app: ^Tui_App) {
+	if app == nil || app.streak_count == 0 do return
+	line := format_tool_streak_line(
+		app.streak_count,
+		app.streak_first_id,
+		app.streak_last_id,
+		app.streak_errors,
+		app.streak_last_lines,
+		app.streak_last_name,
+		app.streak_last_label,
+	)
+	app.streak_count = 0
+	app.streak_errors = 0
+	if len(line) > 0 {
+		renderer_commit(&app.renderer, line)
+	}
+}
+
 @(private = "file")
 tui_assistant_cb :: proc(msg: Message, ud: rawptr) {
 	app := cast(^Tui_App)ud
 	if app == nil do return
+
+	if len(msg.content) > 0 || (app.cfg.show_thinking && len(msg.reasoning_content) > 0) {
+		tui_flush_tool_streak(app)
+	}
 
 	if app.cfg.show_thinking && len(msg.reasoning_content) > 0 {
 		tb := strings.builder_make(context.temp_allocator)
@@ -520,7 +573,12 @@ tui_assistant_cb :: proc(msg: Message, ud: rawptr) {
 @(private = "file")
 tui_tool_start_cb :: proc(tc: Tool_Call, ud: rawptr) {
 	app := cast(^Tui_App)ud
-	app_set_status(app, fmt.tprintf("running %s: %s", tc.name, extract_tool_label(tc)))
+	if app == nil do return
+	if app.streak_count > 0 {
+		app_set_status(app, fmt.tprintf("%d tools · %s: %s", app.streak_count + 1, tc.name, extract_tool_label(tc)))
+	} else {
+		app_set_status(app, fmt.tprintf("%s: %s", tc.name, extract_tool_label(tc)))
+	}
 }
 
 @(private = "file")
@@ -545,14 +603,29 @@ tui_tool_end_cb :: proc(tc: Tool_Call, out: string, ud: rawptr) {
 	}
 	append(&app.tool_log, rec)
 
-	icon := exit_ok ? fmt.tprintf("%s▸%s", C_GREEN, C_RESET) : fmt.tprintf("%s▸%s", C_RED, C_RESET)
-	name_col := tc.name == "codemode" ? C_BLUE : C_CYAN
-	renderer_commit(&app.renderer, fmt.tprintf("  %s %s%s%s  %s  %s(%dL · #%d)%s",
-		icon, name_col, tc.name, C_RESET, label, C_DIM, line_count, id, C_RESET))
-
 	if app.expand_all {
+		icon := exit_ok ? fmt.tprintf("%s▸%s", C_GREEN, C_RESET) : fmt.tprintf("%s▸%s", C_RED, C_RESET)
+		name_col := tc.name == "codemode" ? C_BLUE : C_CYAN
+		renderer_commit(&app.renderer, fmt.tprintf("  %s %s%s%s  %s  %s(%dL · #%d)%s",
+			icon, name_col, tc.name, C_RESET, label, C_DIM, line_count, id, C_RESET))
 		renderer_commit(&app.renderer, format_expanded_tool(rec))
+		return
 	}
+
+	// Fold consecutive tool calls into a single streak (committed as 1 summary line when model speaks or turn ends)
+	if app.streak_count == 0 {
+		app.streak_first_id = id
+	}
+	app.streak_count += 1
+	app.streak_last_id = id
+	if !exit_ok do app.streak_errors += 1
+	delete(app.streak_last_name)
+	delete(app.streak_last_label)
+	app.streak_last_name = strings.clone(tc.name)
+	app.streak_last_label = strings.clone(label)
+	app.streak_last_lines = line_count
+
+	app_set_status(app, fmt.tprintf("%d tool(s) · latest: %s", app.streak_count, label))
 }
 
 @(private = "file")
@@ -569,6 +642,7 @@ tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
 	sync.mutex_unlock(&app.ui_mu)
 	iq_set_busy(app.iq, true)
 	defer {
+		tui_flush_tool_streak(app)
 		iq_set_busy(app.iq, false)
 		tui_refresh_git(app)
 		tui_rerender(app)
@@ -687,17 +761,32 @@ tui_replay_session :: proc(app: ^Tui_App) {
 		}
 	}
 
+	r_count, r_first, r_last, r_errs, r_lines := 0, 0, 0, 0, 0
+	r_name, r_label := "", ""
+
+	flush_replay_streak := proc(b: ^strings.Builder, count, first, last, errs, lines: ^int, name, label: ^string) {
+		if count^ == 0 do return
+		s := format_tool_streak_line(count^, first^, last^, errs^, lines^, name^, label^)
+		if len(s) > 0 do fmt.sbprintf(b, "%s\n", s)
+		count^ = 0
+		errs^ = 0
+	}
+
 	for m in app.sess.messages {
 		switch m.role {
 		case "system":
 			continue
 		case "user":
+			flush_replay_streak(&b, &r_count, &r_first, &r_last, &r_errs, &r_lines, &r_name, &r_label)
 			if strings.has_prefix(m.content, "[Context Handoff") {
 				fmt.sbprintf(&b, "\n%s%s%s\n", C_DIM, strings.trim_right(render_markdown(m.content, context.temp_allocator), "\n"), C_RESET)
 			} else {
 				fmt.sbprintf(&b, "\n%s%s>%s %s\n", C_BOLD, C_GREEN, C_RESET, m.content)
 			}
 		case "assistant":
+			if len(m.content) > 0 || (app.cfg.show_thinking && len(m.reasoning_content) > 0) {
+				flush_replay_streak(&b, &r_count, &r_first, &r_last, &r_errs, &r_lines, &r_name, &r_label)
+			}
 			if app.cfg.show_thinking && len(m.reasoning_content) > 0 {
 				for tl in strings.split_lines(strings.trim_space(m.reasoning_content), context.temp_allocator) {
 					fmt.sbprintf(&b, "%s  │ %s%s\n", C_DIM, tl, C_RESET)
@@ -724,15 +813,19 @@ tui_replay_session :: proc(app: ^Tui_App) {
 					bytes   = len(out),
 					exit_ok = exit_ok,
 				})
-				icon := exit_ok ? fmt.tprintf("%s▸%s", C_GREEN, C_RESET) : fmt.tprintf("%s▸%s", C_RED, C_RESET)
-				name_col := tc.name == "codemode" ? C_BLUE : C_CYAN
-				fmt.sbprintf(&b, "  %s %s%s%s  %s  %s(%dL · #%d)%s\n",
-					icon, name_col, tc.name, C_RESET, label, C_DIM, line_count, id, C_RESET)
+				if r_count == 0 do r_first = id
+				r_count += 1
+				r_last = id
+				if !exit_ok do r_errs += 1
+				r_name = tc.name
+				r_label = label
+				r_lines = line_count
 			}
 		case "tool":
 			continue
 		}
 	}
+	flush_replay_streak(&b, &r_count, &r_first, &r_last, &r_errs, &r_lines, &r_name, &r_label)
 
 	renderer_commit(&app.renderer, strings.trim_right(strings.to_string(b), "\n"))
 	tui_rerender(app)

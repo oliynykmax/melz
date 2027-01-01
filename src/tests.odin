@@ -121,7 +121,11 @@ test_parallel_tool_calls_run_concurrently_in_order :: proc(t: ^testing.T) {
 		{id = "3", name = "bash", arguments = `{"command":"sleep 0.25 && echo THREE"}`},
 	}
 	start := time.now()
-	outs := run_tool_calls_parallel(calls, Turn_Hooks{}, context.temp_allocator)
+	outs := run_tool_calls_parallel(calls, Turn_Hooks{}, context.allocator)
+	defer {
+		for o in outs do delete(o)
+		delete(outs)
+	}
 	elapsed := time.duration_seconds(time.since(start))
 
 	testing.expect_value(t, len(outs), 3)
@@ -132,15 +136,16 @@ test_parallel_tool_calls_run_concurrently_in_order :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_provider_presets_and_key_requirement :: proc(t: ^testing.T) {
-	cfg := default_config(context.temp_allocator)
-	testing.expect_value(t, cfg.provider, "deepseek")
-	testing.expect(t, provider_requires_key(cfg), "deepseek requires key")
+test_format_tool_streak_line :: proc(t: ^testing.T) {
+	single := format_tool_streak_line(1, 3, 3, 0, 12, "bash", "ls -la")
+	testing.expect(t, strings.contains(single, "bash"), "single tool shows tool name")
+	testing.expect(t, strings.contains(single, "#3"), "single tool shows id")
 
-	testing.expect(t, apply_provider(&cfg, "ollama", context.temp_allocator), "ollama preset should exist")
-	testing.expect_value(t, cfg.provider, "ollama")
-	testing.expect(t, !provider_requires_key(cfg), "ollama should not require key")
+	multi := format_tool_streak_line(5, 1, 5, 0, 20, "bash", "git status")
+	testing.expect(t, strings.contains(multi, "5 tools"), "multi-tool streak shows count")
+	testing.expect(t, strings.contains(multi, "#1–#5"), "multi-tool streak shows id range")
+	testing.expect(t, strings.contains(multi, "/expand"), "multi-tool streak hints /expand")
 
-	testing.expect(t, apply_provider(&cfg, "https://example.com/v1/chat/completions", context.temp_allocator), "custom URL accepted")
-	testing.expect_value(t, cfg.api_url, "https://example.com/v1/chat/completions")
+	with_err := format_tool_streak_line(4, 2, 5, 2, 10, "bash", "make")
+	testing.expect(t, strings.contains(with_err, "2 err"), "error count shown when non-zero")
 }

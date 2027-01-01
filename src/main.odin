@@ -5,7 +5,7 @@ import "core:os"
 import "core:strings"
 
 print_cli_help :: proc() {
-	fmt.println("melz — Odin AI Harness (multi-provider, bash + codemode, MCP, subagents, ACP)")
+	fmt.println("melz — Odin AI Harness (deepseek-flash, bash + codemode, MCP, subagents, ACP)")
 	fmt.println("")
 	fmt.println("Usage:")
 	fmt.println("  melz                              Start interactive TUI session")
@@ -24,8 +24,6 @@ print_cli_help :: proc() {
 	fmt.println("  -p, --prompt [text]               Run single-shot headless prompt (combines with piped stdin)")
 	fmt.println("  --json                            Emit structured JSON output in -p / status mode")
 	fmt.println("  --save                            Also persist session in -p mode")
-	fmt.println("  --provider <name|url>             Override provider (deepseek, openrouter, openai, ollama, or URL)")
-	fmt.println("  --api-url <url>                   Override OpenAI-compatible chat completions URL")
 	fmt.println("  --model <name>                    Override model (default: deepseek-flash)")
 	fmt.println("  --effort <level>                  Override reasoning effort (none|low|medium|high)")
 	fmt.println("  -h, --help                        Show this help")
@@ -98,8 +96,6 @@ main :: proc() {
 	headless_prompt := ""
 	json_mode := false
 	save_headless := false
-	provider_override := ""
-	api_url_override := ""
 	model_override := ""
 	effort_override := ""
 
@@ -124,16 +120,6 @@ main :: proc() {
 			json_mode = true
 		case "--save":
 			save_headless = true
-		case "--provider":
-			if i + 1 < len(args) {
-				i += 1
-				provider_override = args[i]
-			}
-		case "--api-url":
-			if i + 1 < len(args) {
-				i += 1
-				api_url_override = args[i]
-			}
 		case "--model":
 			if i + 1 < len(args) {
 				i += 1
@@ -151,24 +137,13 @@ main :: proc() {
 		}
 	}
 
-	if len(provider_override) > 0 {
-		if !apply_provider(&cfg, provider_override) {
-			fmt.eprintf("Error: unknown provider '%s'\n", provider_override)
-			os.exit(1)
-		}
-	}
-	if len(api_url_override) > 0 do cfg.api_url = api_url_override
 	if len(model_override) > 0 do cfg.model = model_override
 	if len(effort_override) > 0 do cfg.effort = effort_override
 
-	sec := Secret_Result{}
-	if provider_requires_key(cfg) {
-		loaded_sec, ok_key := load_api_key()
-		if !ok_key {
-			print_secret_setup_help()
-			os.exit(1)
-		}
-		sec = loaded_sec
+	sec, ok_key := load_api_key()
+	if !ok_key {
+		print_secret_setup_help()
+		os.exit(1)
 	}
 	defer wipe_secret(&sec.key)
 
