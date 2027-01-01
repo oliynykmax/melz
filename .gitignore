@@ -9,11 +9,3 @@ deepseek_key
 *.key
 .env
 .env.*
-
-# Runtime state
-.melz/sessions/
-.melz/subagents/
-.melz/logs/
-.melz/history
-.melz/codemode_state.json
-.melz/.codemode_run.js

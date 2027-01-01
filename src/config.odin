@@ -25,16 +25,22 @@ Config :: struct {
 	mcp_servers:           [dynamic]Mcp_Server_Config,
 }
 
-default_config :: proc(allocator := context.allocator) -> Config {
-	sessions_default := strings.clone(".melz/sessions", allocator)
-	if !os.exists(".melz") {
-		if home_cfg, err := os.user_config_dir(context.temp_allocator); err == nil {
-			global_sess, _ := filepath.join({home_cfg, "melz", "sessions"}, allocator)
-			delete(sessions_default, allocator)
-			sessions_default = global_sess
-		}
+// melz_home_dir returns ~/.config/melz (or /tmp/melz as fallback).
+melz_home_dir :: proc(allocator := context.allocator) -> string {
+	if cfg_dir, err := os.user_config_dir(context.temp_allocator); err == nil && len(cfg_dir) > 0 {
+		p, _ := filepath.join({cfg_dir, "melz"}, allocator)
+		return p
 	}
+	return strings.clone("/tmp/melz", allocator)
+}
 
+melz_path :: proc(sub: string, allocator := context.allocator) -> string {
+	base := melz_home_dir(context.temp_allocator)
+	p, _ := filepath.join({base, sub}, allocator)
+	return p
+}
+
+default_config :: proc(allocator := context.allocator) -> Config {
 	return Config{
 		model                 = strings.clone(DEFAULT_MODEL, allocator),
 		effort                = strings.clone("medium", allocator),
@@ -50,27 +56,21 @@ default_config :: proc(allocator := context.allocator) -> Config {
 			"   - `await mcp.list()` / `await mcp.tools(server)` / `await mcp.call(server, tool, args)` / `await mcp.resources(server)` / `await mcp.readResource(server, uri)`\n" +
 			"   - `await subagent.spawn(name, task)` / `await subagent.send(name, message)` / `await subagent.list()` / `await subagent.kill(name)`\n" +
 			"   - `sh(command)` (sync shell helper returning stdout)\n" +
-			"   - `state` (JSON object persisted across codemode calls in .melz/codemode_state.json)\n" +
+			"   - `state` (JSON object persisted across codemode calls in ~/.config/melz/codemode_state.json)\n" +
 			"Prefer `codemode` when chaining multiple MCP/subagent calls or filtering large outputs so only compact results enter context. Be concise and verify your work.",
 			allocator,
 		),
-		sessions_dir          = sessions_default,
-		skills_dir            = strings.clone(".melz/skills", allocator),
-		subagents_dir         = strings.clone(".melz/subagents", allocator),
+		sessions_dir          = melz_path("sessions", allocator),
+		skills_dir            = melz_path("skills", allocator),
+		subagents_dir         = melz_path("subagents", allocator),
 		mcp_servers           = make([dynamic]Mcp_Server_Config, 0, allocator),
 	}
 }
 
-// load_config loads defaults, then overlays ~/.config/melz/config.json, then ./.melz/config.json.
+// load_config loads defaults, then overlays ~/.config/melz/config.json.
 load_config :: proc(allocator := context.allocator) -> Config {
 	cfg := default_config(allocator)
-
-	if home_cfg, err := os.user_config_dir(context.temp_allocator); err == nil {
-		global_path, _ := filepath.join({home_cfg, "melz", "config.json"}, context.temp_allocator)
-		overlay_config_file(&cfg, global_path, allocator)
-	}
-
-	overlay_config_file(&cfg, ".melz/config.json", allocator)
+	overlay_config_file(&cfg, melz_path("config.json", context.temp_allocator), allocator)
 	return cfg
 }
 

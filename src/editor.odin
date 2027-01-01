@@ -8,7 +8,10 @@ import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 
-HISTORY_PATH :: ".melz/history"
+@(private = "file")
+history_file_path :: proc() -> string {
+	return melz_path("history", context.temp_allocator)
+}
 
 Input_Queue :: struct {
 	mu:      sync.Mutex,
@@ -124,7 +127,7 @@ term_disable_raw :: proc(st: ^Term_Raw_State) {
 
 load_history :: proc(allocator := context.allocator) -> [dynamic]string {
 	hist := make([dynamic]string, 0, 64, allocator)
-	data, err := os.read_entire_file(HISTORY_PATH, context.temp_allocator)
+	data, err := os.read_entire_file(history_file_path(), context.temp_allocator)
 	if err != nil do return hist
 	for line in strings.split_lines(string(data), context.temp_allocator) {
 		t := strings.trim_space(line)
@@ -140,9 +143,9 @@ append_history :: proc(hist: ^[dynamic]string, line: string) {
 	if len(line) == 0 do return
 	if len(hist^) > 0 && hist^[len(hist^) - 1] == line do return
 	append(hist, strings.clone(line))
-	os.make_directory_all(".melz")
+	os.make_directory_all(melz_home_dir(context.temp_allocator))
 	escaped, _ := strings.replace_all(line, "\n", "\\n", context.temp_allocator)
-	if f, err := os.open(HISTORY_PATH, {.Write, .Create, .Append}, os.Permissions_Read_All + {.Write_User}); err == nil {
+	if f, err := os.open(history_file_path(), {.Write, .Create, .Append}, os.Permissions_Read_All + {.Write_User}); err == nil {
 		defer os.close(f)
 		_, _ = os.write(f, transmute([]byte)escaped)
 		_, _ = os.write(f, []byte{'\n'})

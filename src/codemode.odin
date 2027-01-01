@@ -16,8 +16,9 @@ const path = require("path");
 const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
 
+const os = require("os");
 const MELZ_BIN = process.env.MELZ_BIN || "melz";
-const STATE_PATH = ".melz/codemode_state.json";
+const STATE_PATH = path.join(os.homedir(), ".config", "melz", "codemode_state.json");
 
 async function _runMelz(args) {
   const { stdout } = await execFileAsync(MELZ_BIN, args, {
@@ -121,8 +122,9 @@ execute_codemode :: proc(code: string, allocator := context.allocator) -> string
 
 	full_script := strings.to_string(b)
 
-	os.make_directory_all(".melz")
-	tmp_script := ".melz/.codemode_run.js"
+	home_dir := melz_home_dir(context.temp_allocator)
+	os.make_directory_all(home_dir)
+	tmp_script := melz_path(".codemode_run.js", context.temp_allocator)
 	if werr := os.write_entire_file(tmp_script, full_script); werr != nil {
 		return fmt.aprintf("Error writing temp codemode script: %v", werr, allocator = allocator)
 	}

@@ -131,7 +131,7 @@ context_pct :: proc(sess: ^Session, cfg: Config) -> int {
 
 session_file_path :: proc(cfg: Config, id: string, allocator := context.allocator) -> string {
 	dir := cfg.sessions_dir
-	if len(dir) == 0 do dir = ".melz/sessions"
+	if len(dir) == 0 do dir = melz_path("sessions", context.temp_allocator)
 	p, _ := filepath.join({dir, fmt.tprintf("%s.json", id)}, allocator)
 	return p
 }
@@ -181,7 +181,7 @@ save_session_to_path :: proc(sess: ^Session, path: string) -> bool {
 
 save_session :: proc(sess: ^Session, cfg: Config) -> bool {
 	dir := cfg.sessions_dir
-	if len(dir) == 0 do dir = ".melz/sessions"
+	if len(dir) == 0 do dir = melz_path("sessions", context.temp_allocator)
 	os.make_directory_all(dir)
 	path := session_file_path(cfg, sess.id, context.temp_allocator)
 	return save_session_to_path(sess, path)
@@ -190,7 +190,7 @@ save_session :: proc(sess: ^Session, cfg: Config) -> bool {
 // list_session_summaries returns saved sessions sorted newest-first by updated_at (or file mtime).
 list_session_summaries :: proc(cfg: Config, allocator := context.allocator) -> []Session_Summary {
 	dir := cfg.sessions_dir
-	if len(dir) == 0 do dir = ".melz/sessions"
+	if len(dir) == 0 do dir = melz_path("sessions", context.temp_allocator)
 	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil {
 		return nil
@@ -400,7 +400,7 @@ compact_session :: proc(
 
 	// Archive pre-compaction snapshot into sessions/archive/ (never pollutes list_sessions)
 	sess.usage.compactions += 1
-	base_dir := len(cfg.sessions_dir) > 0 ? cfg.sessions_dir : ".melz/sessions"
+	base_dir := len(cfg.sessions_dir) > 0 ? cfg.sessions_dir : melz_path("sessions", context.temp_allocator)
 	archive_dir, _ := filepath.join({base_dir, "archive"}, context.temp_allocator)
 	os.make_directory_all(archive_dir)
 	archive_path, _ := filepath.join(

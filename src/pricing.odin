@@ -150,7 +150,7 @@ All_Usage_Totals :: struct {
 @(private = "file")
 collect_session_usage_rows :: proc(cfg: Config, allocator := context.temp_allocator) -> []Session_Usage_Row {
 	dir := cfg.sessions_dir
-	if len(dir) == 0 do dir = ".melz/sessions"
+	if len(dir) == 0 do dir = melz_path("sessions", context.temp_allocator)
 	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return nil
 

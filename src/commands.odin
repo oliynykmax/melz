@@ -244,7 +244,7 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 
 	case "/mcp":
 		if len(cfg.mcp_servers) == 0 {
-			renderer_commit(&app.renderer, "No MCP servers configured. Add `mcp_servers` to .melz/config.json.")
+			renderer_commit(&app.renderer, "No MCP servers configured. Add `mcp_servers` to ~/.config/melz/config.json.")
 		} else {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "%sConfigured MCP Servers (%d):%s", C_BOLD, len(cfg.mcp_servers), C_RESET)
@@ -256,7 +256,7 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 
 	case "/skills":
 		if len(app.skills) == 0 {
-			renderer_commit(&app.renderer, "No skills found. Add SKILL.md under .melz/skills/<name>/SKILL.md or .agents/skills/<name>/SKILL.md.")
+			renderer_commit(&app.renderer, "No skills found. Add SKILL.md under ~/.config/melz/skills/<name>/SKILL.md or .agents/skills/<name>/SKILL.md.")
 		} else {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "%sLoaded Skills (%d):%s", C_BOLD, len(app.skills), C_RESET)

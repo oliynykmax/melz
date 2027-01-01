@@ -21,7 +21,7 @@ TOOLS_SCHEMA_JSON :: `[
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "Execute a bash command directly in the workspace and return its exit code and output. Full access, no permission prompts. Large outputs are truncated head+tail and spilled to .melz/logs/.",
+      "description": "Execute a bash command directly in the workspace and return its exit code and output. Full access, no permission prompts. Large outputs are truncated head+tail and spilled to ~/.config/melz/logs/.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -90,18 +90,19 @@ execute_tool :: proc(tc: Tool_Call, allocator := context.allocator) -> string {
 }
 
 // truncate_head_tail applies head+tail truncation to the raw output body ONLY (not headers)
-// and spills the full output to .melz/logs/<id>.txt so the model can inspect any part of it.
+// and spills the full output to ~/.config/melz/logs/<id>.txt so the model can inspect any part of it.
 truncate_head_tail :: proc(raw: string, allocator := context.allocator) -> string {
 	limit := TOOL_HEAD_BYTES + TOOL_TAIL_BYTES
 	if len(raw) <= limit {
 		return strings.clone(raw, allocator)
 	}
 
-	os.make_directory_all(".melz/logs")
+	logs_dir := melz_path("logs", context.temp_allocator)
+	os.make_directory_all(logs_dir)
 	seq := sync.atomic_add(&g_log_seq, 1) + 1
 	now := time.now()
 	h, min, s := time.clock_from_time(now)
-	log_path := fmt.tprintf(".melz/logs/%02d%02d%02d-%d.txt", h, min, s, seq)
+	log_path := fmt.tprintf("%s/%02d%02d%02d-%d.txt", logs_dir, h, min, s, seq)
 	_ = os.write_entire_file(log_path, raw)
 
 	omitted := len(raw) - limit

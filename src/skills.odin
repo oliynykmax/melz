@@ -40,7 +40,7 @@ discover_skills :: proc(cfg: Config, allocator := context.allocator) -> []Skill 
 }
 
 // discover_project_instructions loads global (~/.agents/AGENTS.md, ~/.config/melz/AGENTS.md)
-// then walks up from CWD (stopping at git root or $HOME) for AGENTS.md, CLAUDE.md, and .melz/instructions.md.
+// then walks up from CWD (stopping at git root or $HOME) for AGENTS.md and CLAUDE.md.
 discover_project_instructions :: proc(allocator := context.allocator) -> []Project_Doc {
 	docs := make([dynamic]Project_Doc, 0, allocator)
 	home := os.get_env("HOME", context.temp_allocator)
@@ -59,7 +59,7 @@ discover_project_instructions :: proc(allocator := context.allocator) -> []Proje
 		return docs[:]
 	}
 
-	candidates := [?]string{"AGENTS.md", "CLAUDE.md", ".melz/instructions.md"}
+	candidates := [?]string{"AGENTS.md", "CLAUDE.md"}
 
 	dir := cwd
 	for _ in 0 ..< 12 {

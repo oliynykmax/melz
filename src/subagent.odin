@@ -7,7 +7,7 @@ import "core:strings"
 @(private = "file")
 subagent_cfg :: proc(cfg: Config) -> Config {
 	sc := cfg
-	sc.sessions_dir = len(cfg.subagents_dir) > 0 ? cfg.subagents_dir : ".melz/subagents"
+	sc.sessions_dir = len(cfg.subagents_dir) > 0 ? cfg.subagents_dir : melz_path("subagents", context.temp_allocator)
 	return sc
 }
 

@@ -4,10 +4,10 @@ A fast, minimal, native AI coding harness written in [Odin](https://odin-lang.or
 
 ## Design
 
-- **Two tools, zero schema bloat**: direct `bash` execution (no permission prompts, 120s timeout, 1 MiB cap, head+tail truncation with `.melz/logs/` spill) and Node.js **`codemode`** (`pi-codemode-mcp` style async scripting with `mcp.*`, `subagent.*`, `sh()`, and persistent `state`).
+- **Two tools, zero schema bloat**: direct `bash` execution (no permission prompts, 120s timeout, 1 MiB cap, head+tail truncation with `~/.config/melz/logs/` spill) and Node.js **`codemode`** (`pi-codemode-mcp` style async scripting with `mcp.*`, `subagent.*`, `sh()`, and persistent `state`).
 - **No env vars, no plaintext key files**: loads the API key strictly from the Linux kernel keyring (`keyctl`) or `fnox` (piped directly into memory, wiping buffers on exit so child processes never inherit credentials).
 - **Inline differential TUI**: flicker-free synchronized output (`?2026h/?2026l`), full-width prompt box, live slash autocomplete, `!` shell mode, queuing & mid-turn steering, ANSI Markdown rendering, collapsed tool output, and native terminal scrollback/selection.
-- **Project-aware**: auto-discovers `AGENTS.md`, `CLAUDE.md`, `.melz/instructions.md`, and `*/SKILL.md` skills; shows git branch/diff in the status line and supports `/undo`.
+- **Project-aware**: auto-discovers `AGENTS.md`, `CLAUDE.md`, and `*/SKILL.md` skills; shows git branch/diff in the status line and supports `/undo`.
 
 ## Requirements
 
@@ -57,7 +57,7 @@ melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
 - **Editing**: `↑`/`↓` history, `Ctrl+←/→` word nav, `Shift+←/→` select (auto-copies via OSC 52), `Ctrl+J` / `Alt+Enter` multiline, `2×Ctrl+C` or `Ctrl+D` to exit
 - **Key commands**: `/compact [focus]`, `/usage`, `/expand [n|all|off]`, `/undo`, `/diff`, `/copy`, `/subagent <task>`, `/skills`, `/mcp`, `/resume [prefix]`, `/effort`, `/model`
 
-## Configuration (`.melz/config.json` & `~/.config/melz/config.json`)
+## Configuration (`~/.config/melz/config.json`)
 
 ```json
 {
