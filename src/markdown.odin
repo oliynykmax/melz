@@ -131,17 +131,177 @@ render_markdown_line :: proc(b: ^strings.Builder, line: string, in_code_block: ^
 	write_inline_md(b, line)
 }
 
+// is_table_line reports whether a line looks like a Markdown pipe-table row.
+is_table_line :: proc(line: string) -> bool {
+	t := strings.trim_space(line)
+	return len(t) >= 2 && strings.has_prefix(t, "|") && strings.has_suffix(t, "|")
+}
+
+@(private = "file")
+Table_Align :: enum {
+	Left,
+	Center,
+	Right,
+}
+
+@(private = "file")
+parse_table_cells :: proc(line: string, allocator := context.temp_allocator) -> []string {
+	t := strings.trim_space(line)
+	if len(t) >= 2 && t[0] == '|' && t[len(t) - 1] == '|' {
+		t = t[1:len(t) - 1]
+	}
+	raw := strings.split(t, "|", allocator)
+	for &c in raw {
+		c = strings.trim_space(c)
+	}
+	return raw
+}
+
+@(private = "file")
+parse_table_alignments :: proc(sep_line: string, num_cols: int, allocator := context.temp_allocator) -> []Table_Align {
+	aligns := make([]Table_Align, num_cols, allocator)
+	cells := parse_table_cells(sep_line, context.temp_allocator)
+	for i := 0; i < min(len(cells), num_cols); i += 1 {
+		c := cells[i]
+		left_col := strings.has_prefix(c, ":")
+		right_col := strings.has_suffix(c, ":")
+		if left_col && right_col {
+			aligns[i] = .Center
+		} else if right_col {
+			aligns[i] = .Right
+		} else {
+			aligns[i] = .Left
+		}
+	}
+	return aligns
+}
+
+@(private = "file")
+write_table_border :: proc(b: ^strings.Builder, widths: []int, left, mid, right: string) {
+	strings.write_string(b, C_DIM)
+	strings.write_string(b, left)
+	for w, i in widths {
+		if i > 0 do strings.write_string(b, mid)
+		for _ in 0 ..< w + 2 {
+			strings.write_string(b, "─")
+		}
+	}
+	strings.write_string(b, right)
+	strings.write_string(b, C_RESET)
+	strings.write_byte(b, '\n')
+}
+
+// render_table_block renders a complete Markdown table with aligned columns, bold header,
+// ANSI-aware width measurement, and box-drawing borders.
+render_table_block :: proc(b: ^strings.Builder, raw_lines: []string) {
+	if len(raw_lines) == 0 do return
+
+	Parsed_Row :: struct {
+		cells:  []string,
+		is_sep: bool,
+	}
+
+	rows := make([dynamic]Parsed_Row, 0, len(raw_lines), context.temp_allocator)
+	num_cols := 0
+	sep_idx := -1
+
+	for line, idx in raw_lines {
+		t := strings.trim_space(line)
+		if is_table_separator(t) {
+			if sep_idx < 0 do sep_idx = idx
+			append(&rows, Parsed_Row{is_sep = true})
+			continue
+		}
+		raw_cells := parse_table_cells(t, context.temp_allocator)
+		rendered := make([]string, len(raw_cells), context.temp_allocator)
+		for rc, ci in raw_cells {
+			cb := strings.builder_make(context.temp_allocator)
+			write_inline_md(&cb, rc)
+			rendered[ci] = strings.to_string(cb)
+		}
+		if len(rendered) > num_cols do num_cols = len(rendered)
+		append(&rows, Parsed_Row{cells = rendered})
+	}
+
+	if num_cols == 0 do return
+
+	widths := make([]int, num_cols, context.temp_allocator)
+	for i := 0; i < num_cols; i += 1 do widths[i] = 1
+
+	for row in rows {
+		if row.is_sep do continue
+		for cell, ci in row.cells {
+			vl := visible_len(cell)
+			if vl > widths[ci] do widths[ci] = vl
+		}
+	}
+
+	aligns := make([]Table_Align, num_cols, context.temp_allocator)
+	if sep_idx >= 0 {
+		aligns = parse_table_alignments(raw_lines[sep_idx], num_cols, context.temp_allocator)
+	}
+
+	write_table_border(b, widths, "┌", "┬", "┐")
+	for row, ri in rows {
+		if row.is_sep {
+			write_table_border(b, widths, "├", "┼", "┤")
+			continue
+		}
+		is_header := sep_idx > 0 && ri < sep_idx
+		fmt.sbprintf(b, "%s│%s", C_DIM, C_RESET)
+		for ci := 0; ci < num_cols; ci += 1 {
+			cell := ci < len(row.cells) ? row.cells[ci] : ""
+			vl := visible_len(cell)
+			pad := max(0, widths[ci] - vl)
+			lpad := 0
+			rpad := pad
+			switch aligns[ci] {
+			case .Left:
+				lpad = 0
+				rpad = pad
+			case .Right:
+				lpad = pad
+				rpad = 0
+			case .Center:
+				lpad = pad / 2
+				rpad = pad - lpad
+			}
+			strings.write_byte(b, ' ')
+			for _ in 0 ..< lpad do strings.write_byte(b, ' ')
+			if is_header do strings.write_string(b, C_BOLD)
+			strings.write_string(b, cell)
+			if is_header do strings.write_string(b, C_NO_BOLD)
+			for _ in 0 ..< rpad do strings.write_byte(b, ' ')
+			fmt.sbprintf(b, " %s│%s", C_DIM, C_RESET)
+		}
+		strings.write_byte(b, '\n')
+	}
+	write_table_border(b, widths, "└", "┴", "┘")
+}
+
 // render_markdown converts Markdown to clean ANSI-styled terminal output.
 render_markdown :: proc(md: string, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	lines := strings.split_lines(strings.trim_space(md), context.temp_allocator)
 	in_code_block := false
+	table_buf := make([dynamic]string, 0, 8, context.temp_allocator)
 
 	for line in lines {
+		if !in_code_block && is_table_line(line) {
+			append(&table_buf, line)
+			continue
+		}
+		if len(table_buf) > 0 {
+			render_table_block(&b, table_buf[:])
+			clear(&table_buf)
+		}
 		render_markdown_line(&b, line, &in_code_block)
 		strings.write_byte(&b, '\n')
 	}
 
+	if len(table_buf) > 0 {
+		render_table_block(&b, table_buf[:])
+	}
 	if in_code_block {
 		fmt.sbprintf(&b, "%s╰───────%s\n", C_DIM, C_RESET)
 	}

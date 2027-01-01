@@ -51,8 +51,27 @@ test_markdown_full_constructs :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(out, "snake_case_var"), "snake_case preserved untouched")
 	testing.expect(t, strings.contains(out, "*literal*"), "escaped asterisks preserved")
 	testing.expect(t, strings.contains(out, "code `tick`"), "double-backtick inline code rendered")
-	testing.expect(t, strings.contains(out, "├"), "table separator rendered")
+	testing.expect(t, strings.contains(out, "┌"), "table top border rendered")
+	testing.expect(t, strings.contains(out, "├"), "table header divider rendered")
+	testing.expect(t, strings.contains(out, "└"), "table bottom border rendered")
 	testing.expect(t, strings.contains(out, "╭─ odin ─"), "tilde code fence rendered")
+}
+
+@(test)
+test_markdown_table_column_alignment :: proc(t: ^testing.T) {
+	md :=
+		"| Name | Count |\n" +
+		"| :--- | ---: |\n" +
+		"| **melz** | 42 |\n" +
+		"| a | 1000 |"
+	out := render_markdown(md, context.temp_allocator)
+	lines := strings.split_lines(strings.trim_space(out), context.temp_allocator)
+	testing.expect_value(t, len(lines), 6)
+	// Every row of the aligned table must have identical visible column width!
+	w0 := visible_len(lines[0])
+	for l in lines {
+		testing.expect_value(t, visible_len(l), w0)
+	}
 }
 
 @(test)

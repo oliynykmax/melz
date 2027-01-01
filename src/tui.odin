@@ -52,10 +52,11 @@ Tui_App :: struct {
 	ctrl_c_armed:     bool,
 	status_text:     string,
 	git_summary:     string, // cached; never spawns git inside tui_rerender!
-	live_thinking:    strings.Builder,
-	live_content:     strings.Builder,
-	stream_in_code:   bool,
-	stream_committed: bool,
+	live_thinking:      strings.Builder,
+	live_content:       strings.Builder,
+	stream_table_lines: [dynamic]string,
+	stream_in_code:     bool,
+	stream_committed:   bool,
 	spinner_tick:     int,
 	busy_started_at:  time.Time,
 	last_stream_draw: time.Time,
@@ -336,6 +337,8 @@ app_clear_stream :: proc(app: ^Tui_App) {
 	sync.mutex_lock(&app.ui_mu)
 	strings.builder_reset(&app.live_thinking)
 	strings.builder_reset(&app.live_content)
+	for tl in app.stream_table_lines do delete(tl)
+	clear(&app.stream_table_lines)
 	app.stream_in_code = false
 	app.stream_committed = false
 	delete(app.status_text)
@@ -362,6 +365,16 @@ tui_clear_stream_cb :: proc(ud: rawptr) {
 }
 
 @(private = "file")
+flush_stream_table_unlocked :: proc(app: ^Tui_App, out: ^[dynamic]string) {
+	if len(app.stream_table_lines) == 0 do return
+	tb := strings.builder_make(context.temp_allocator)
+	render_table_block(&tb, app.stream_table_lines[:])
+	append(out, strings.trim_right(strings.to_string(tb), "\n"))
+	for tl in app.stream_table_lines do delete(tl)
+	clear(&app.stream_table_lines)
+}
+
+@(private = "file")
 tui_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
 	app := cast(^Tui_App)ud
 	if app == nil do return
@@ -383,14 +396,20 @@ tui_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
 			delete(app.status_text)
 			app.status_text = strings.clone("writing…")
 		}
-		// Progressive live Markdown: commit each completed line immediately on '\n'
+		// Progressive live Markdown: buffer table blocks so columns align cleanly,
+		// commit all other lines immediately on '\n'.
 		for i := 0; i < len(text); i += 1 {
 			ch := text[i]
 			if ch == '\n' {
 				raw_line := strings.to_string(app.live_content)
-				rb := strings.builder_make(context.temp_allocator)
-				render_markdown_line(&rb, raw_line, &app.stream_in_code)
-				append(&completed_lines, strings.to_string(rb))
+				if !app.stream_in_code && is_table_line(raw_line) {
+					append(&app.stream_table_lines, strings.clone(raw_line))
+				} else {
+					flush_stream_table_unlocked(app, &completed_lines)
+					rb := strings.builder_make(context.temp_allocator)
+					render_markdown_line(&rb, raw_line, &app.stream_in_code)
+					append(&completed_lines, strings.to_string(rb))
+				}
 				strings.builder_reset(&app.live_content)
 				app.stream_committed = true
 			} else if ch != '\r' {
@@ -430,21 +449,30 @@ tui_assistant_cb :: proc(msg: Message, ud: rawptr) {
 		app.last_assistant = msg.content
 	}
 
-	// Flush any remaining partial line from progressive streaming (or commit full if non-streamed)
+	// Flush any buffered table + trailing partial line from progressive streaming
+	pending_out := make([dynamic]string, 0, 4, context.temp_allocator)
 	sync.mutex_lock(&app.ui_mu)
 	tail := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
 	was_streamed := app.stream_committed
 	in_code := app.stream_in_code
 	strings.builder_reset(&app.live_content)
+	if len(tail) > 0 && !in_code && is_table_line(tail) {
+		append(&app.stream_table_lines, strings.clone(tail))
+		tail = ""
+	}
+	flush_stream_table_unlocked(app, &pending_out)
 	app.stream_in_code = false
 	app.stream_committed = false
 	sync.mutex_unlock(&app.ui_mu)
 
+	for po in pending_out {
+		renderer_commit(&app.renderer, po)
+	}
 	if len(tail) > 0 {
 		rb := strings.builder_make(context.temp_allocator)
 		render_markdown_line(&rb, tail, &in_code)
 		renderer_commit(&app.renderer, strings.to_string(rb))
-	} else if !was_streamed && len(msg.content) > 0 {
+	} else if !was_streamed && len(pending_out) == 0 && len(msg.content) > 0 {
 		rendered := render_markdown(msg.content, context.temp_allocator)
 		renderer_commit(&app.renderer, strings.trim_right(rendered, "\n"))
 	}
@@ -584,8 +612,9 @@ run_tui :: proc(
 	app.iq            = iq
 	app.tool_log      = make([dynamic]Tool_Record, 0, 32)
 	app.ed_sel_anchor = -1
-	app.live_thinking = strings.builder_make()
-	app.live_content  = strings.builder_make()
+	app.live_thinking      = strings.builder_make()
+	app.live_content       = strings.builder_make()
+	app.stream_table_lines = make([dynamic]string, 0, 8)
 
 	tui_refresh_git(app)
 	tui_rerender(app)
