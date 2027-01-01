@@ -29,14 +29,30 @@ test_utf8_rune_navigation :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_markdown_strips_bold_and_renders_bullets :: proc(t: ^testing.T) {
-	md := "## Title\n- **bold** and `code`"
+test_markdown_full_constructs :: proc(t: ^testing.T) {
+	md :=
+		"#### H4 Heading\n" +
+		"1. First ***both*** and ~~old~~\n" +
+		"- [x] Done with _italic_ and snake_case_var\n" +
+		"- [ ] Todo with ``code `tick` `` and \\*literal\\*\n" +
+		"| Col A | Col B |\n" +
+		"| --- | --- |\n" +
+		"| **val** | <https://odin-lang.org> |\n" +
+		"~~~odin\n" +
+		"x := 1\n" +
+		"~~~"
+
 	out := render_markdown(md, context.temp_allocator)
-	testing.expect(t, !strings.contains(out, "**"), "rendered markdown should not contain raw **")
-	testing.expect(t, !strings.contains(out, "## "), "rendered markdown should not contain raw ##")
-	testing.expect(t, strings.contains(out, "•"), "unordered list should render bullet")
-	testing.expect(t, strings.contains(out, "bold"), "bold text should be preserved")
-	testing.expect(t, strings.contains(out, "code"), "inline code text should be preserved")
+	testing.expect(t, !strings.contains(out, "#### "), "H4 markers stripped")
+	testing.expect(t, !strings.contains(out, "***"), "bold+italic markers stripped")
+	testing.expect(t, !strings.contains(out, "~~"), "strikethrough markers stripped")
+	testing.expect(t, strings.contains(out, "☑"), "checked task box rendered")
+	testing.expect(t, strings.contains(out, "☐"), "unchecked task box rendered")
+	testing.expect(t, strings.contains(out, "snake_case_var"), "snake_case preserved untouched")
+	testing.expect(t, strings.contains(out, "*literal*"), "escaped asterisks preserved")
+	testing.expect(t, strings.contains(out, "code `tick`"), "double-backtick inline code rendered")
+	testing.expect(t, strings.contains(out, "├"), "table separator rendered")
+	testing.expect(t, strings.contains(out, "╭─ odin ─"), "tilde code fence rendered")
 }
 
 @(test)
