@@ -27,7 +27,7 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
 	{"/sessions", "",                  "List saved sessions",                          false},
 	{"/resume",   "[id]",              "Resume latest or matching session",            true},
-	{"/effort",   "<none|low|med|hi>", "Set reasoning effort level",                   true},
+	{"/effort",   "[none|low|med|hi]", "Cycle or set reasoning effort (Shift+Tab)",       true},
 	{"/model",    "<name>",            "Switch active model",                          true},
 	{"/doctor",   "",                  "Run environment & MCP health check",           false},
 	{"/thinking", "",                  "Toggle displaying model thinking",             false},
@@ -59,17 +59,47 @@ format_help :: proc() -> string {
 		fmt.sbprintf(&b, "  %-28s %s\n", sig, cmd.desc)
 	}
 	strings.write_string(&b, "  !<command>                   Run a bash command directly (shell mode)\n")
-	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · ↑/↓ history · Ctrl+←/→ word · Shift+←/→ copy-select · Ctrl+J newline · 2×Ctrl+C exit", C_DIM, C_RESET)
+	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · Shift+Tab effort · ↑/↓ history · Ctrl+←/→ word · Shift+←/→ copy-select · Ctrl+J newline · 2×Ctrl+C exit", C_DIM, C_RESET)
 	return strings.to_string(b)
+}
+
+normalize_effort :: proc(arg: string) -> (string, bool) {
+	switch strings.to_lower(strings.trim_space(arg), context.temp_allocator) {
+	case "none", "off":   return "none", true
+	case "low":           return "low", true
+	case "med", "medium": return "medium", true
+	case "hi", "high":    return "high", true
+	}
+	return "", false
+}
+
+cycle_effort :: proc(cur: string) -> string {
+	switch strings.to_lower(cur, context.temp_allocator) {
+	case "none", "off":   return "low"
+	case "low":           return "medium"
+	case "med", "medium": return "high"
+	}
+	return "none"
 }
 
 format_usage :: proc(sess: ^Session, cfg: Config) -> string {
 	pct := context_pct(sess, cfg)
+	sess_cost := session_cost_usd(sess^)
+	all := aggregate_all_sessions_usage(cfg)
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%sUsage Summary (session %s):%s\n", C_BOLD, sess.id, C_RESET)
+	fmt.sbprintf(&b, "%sUsage Summary (session %s · %s):%s\n", C_BOLD, sess.id, sess.model, C_RESET)
+	fmt.sbprintf(&b, "  Session API spend:  %s%s%s", C_GREEN, format_usd(sess_cost), C_RESET)
+	if all.sessions > 0 {
+		fmt.sbprintf(&b, "  %s(all-time across %d sessions: %s)%s", C_DIM, all.sessions, format_usd(all.cost_usd), C_RESET)
+	}
+	strings.write_byte(&b, '\n')
 	fmt.sbprintf(&b, "  Context window:     %d / %d tokens (%d%%, auto-compact at %d%%)\n",
 		sess.usage.last_prompt_tokens, cfg.max_context_tokens, pct, cfg.compact_threshold_pct)
-	fmt.sbprintf(&b, "  Total prompt:       %d tokens\n", sess.usage.total_prompt_tokens)
+	fmt.sbprintf(&b, "  Total prompt:       %d tokens", sess.usage.total_prompt_tokens)
+	if sess.usage.total_cache_hit_tokens > 0 || sess.usage.total_cache_miss_tokens > 0 {
+		fmt.sbprintf(&b, "  %s(%d cache hit · %d miss)%s", C_DIM, sess.usage.total_cache_hit_tokens, sess.usage.total_cache_miss_tokens, C_RESET)
+	}
+	strings.write_byte(&b, '\n')
 	fmt.sbprintf(&b, "  Total completion:   %d tokens\n", sess.usage.total_completion_tokens)
 	fmt.sbprintf(&b, "  Total combined:     %d tokens\n", sess.usage.total_tokens)
 	fmt.sbprintf(&b, "  API calls:          %d\n", sess.usage.api_calls)
@@ -305,12 +335,20 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 		}
 
 	case "/effort":
-		if arg == "med" do arg = "medium"
-		if arg == "none" || arg == "off" || arg == "low" || arg == "medium" || arg == "high" {
-			sess.effort = strings.clone(arg)
+		if len(arg) == 0 {
+			prev := sess.effort
+			next := tui_cycle_effort(app)
+			renderer_commit(&app.renderer, fmt.tprintf("Reasoning effort: %s → %s%s%s  %s(Shift+Tab to cycle)%s",
+				prev, C_CYAN, next, C_RESET, C_DIM, C_RESET))
+		} else if norm, ok := normalize_effort(arg); ok {
+			sync.mutex_lock(&app.ui_mu)
+			sess.effort = strings.clone(norm)
+			cfg.effort = strings.clone(norm)
+			sync.mutex_unlock(&app.ui_mu)
+			save_session(sess, cfg^)
 			renderer_commit(&app.renderer, fmt.tprintf("Reasoning effort set to %s%s%s.", C_CYAN, sess.effort, C_RESET))
 		} else {
-			renderer_commit(&app.renderer, fmt.tprintf("Current effort: %s. Usage: /effort <none|low|medium|high>", sess.effort))
+			renderer_commit(&app.renderer, fmt.tprintf("Current effort: %s. Usage: /effort [none|low|medium|high] (or Shift+Tab)", sess.effort))
 		}
 
 	case "/model":

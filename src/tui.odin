@@ -193,6 +193,7 @@ tui_rerender :: proc(app: ^Tui_App) {
 	for item, pi in app.picker_items do picker_items[pi] = item
 	status_text := strings.clone(app.status_text, context.temp_allocator)
 	git_s := strings.clone(app.git_summary, context.temp_allocator)
+	effort_s := strings.clone(app.sess.effort, context.temp_allocator)
 	content_s := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
 	spin_idx := app.spinner_tick % len(SPINNER_FRAMES)
 	elapsed_secs := 0
@@ -380,7 +381,10 @@ tui_rerender :: proc(app: ^Tui_App) {
 		status_color = C_YELLOW
 		strings.write_string(&status_b, "shell mode · runs directly in bash")
 	} else {
-		fmt.sbprintf(&status_b, "%s · ctx %d%%", app.sess.model, pct)
+		fmt.sbprintf(&status_b, "%s (%s) · ctx %d%%", app.sess.model, effort_s, pct)
+		if cost := session_cost_usd(app.sess^); cost > 0 {
+			fmt.sbprintf(&status_b, " · %s", format_usd(cost))
+		}
 		if len(git_s) > 0 {
 			fmt.sbprintf(&status_b, " · %s", git_s)
 		}
@@ -399,6 +403,17 @@ tui_rerender :: proc(app: ^Tui_App) {
 	append(&lines, fmt.tprintf("  %s%s%s", status_color, clamp_plain(strings.to_string(status_b), max_cols), C_RESET))
 
 	renderer_render(&app.renderer, lines[:], cursor_row, cursor_col)
+}
+
+tui_cycle_effort :: proc(app: ^Tui_App) -> string {
+	if app == nil do return ""
+	sync.mutex_lock(&app.ui_mu)
+	next := cycle_effort(app.sess.effort)
+	app.sess.effort = strings.clone(next)
+	app.cfg.effort = strings.clone(next)
+	sync.mutex_unlock(&app.ui_mu)
+	tui_rerender(app)
+	return next
 }
 
 app_set_status :: proc(app: ^Tui_App, msg: string) {

@@ -106,8 +106,11 @@ run_agent_turn :: proc(
 
 		record_usage(sess, res.usage)
 		total_turn_usage.prompt_tokens += res.usage.prompt_tokens
+		total_turn_usage.prompt_cache_hit_tokens += res.usage.prompt_cache_hit_tokens
+		total_turn_usage.prompt_cache_miss_tokens += res.usage.prompt_cache_miss_tokens
 		total_turn_usage.completion_tokens += res.usage.completion_tokens
 		total_turn_usage.total_tokens += res.usage.total_tokens
+		total_turn_usage.cost_usd += res.usage.cost_usd
 
 		append(&sess.messages, res.message)
 		if len(res.message.content) > 0 {

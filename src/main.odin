@@ -12,6 +12,7 @@ print_cli_help :: proc() {
 	fmt.println("  melz init                         Scaffold .melz/config.json, skills/, sessions/")
 	fmt.println("  melz resume [id-or-prefix]        Resume latest or matching saved session")
 	fmt.println("  melz sessions                     List saved sessions")
+	fmt.println("  melz usage [--json] [id]          Show API token usage & estimated USD spend")
 	fmt.println("  melz doctor                       Run environment, key, skills, and MCP diagnostics")
 	fmt.println("  melz status [--json]              Show active configuration and runtime status")
 	fmt.println("  melz acp                          Start Agent Client Protocol (ACP) stdio server")
@@ -52,6 +53,10 @@ main :: proc() {
 		case "doctor":
 			cfg := load_config()
 			cmd_doctor(cfg)
+			return
+		case "usage":
+			cfg := load_config()
+			cmd_usage(cfg, args[1:])
 			return
 		case "status":
 			cfg := load_config()
@@ -195,8 +200,8 @@ main :: proc() {
 				strings.write_string(&b, `,"error":`)
 				write_json_string(&b, res.err)
 			}
-			fmt.sbprintf(&b, ",\"usage\":{{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d}}}}",
-				res.usage.prompt_tokens, res.usage.completion_tokens, res.usage.total_tokens)
+			fmt.sbprintf(&b, ",\"usage\":{{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"cost_usd\":%.6f}}}}",
+				res.usage.prompt_tokens, res.usage.completion_tokens, res.usage.total_tokens, res.usage.cost_usd)
 			fmt.println(strings.to_string(b))
 		}
 		if !res.ok {

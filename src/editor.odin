@@ -404,6 +404,8 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 								editor_clear_sel(&ed)
 								ed.cursor = next_rune_end(ed.buf[:], ed.cursor)
 							}
+						case 'Z': // Shift+Tab -> cycle reasoning effort (none -> low -> medium -> high)
+							_ = tui_cycle_effort(app)
 						case 'H':
 							editor_clear_sel(&ed)
 							ed.cursor = 0

@@ -154,3 +154,46 @@ test_tool_streak_folding :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(multi, "/expand"), "multi-tool streak hints /expand")
 	testing.expect_value(t, s.count, 0)
 }
+
+@(test)
+test_effort_cycle_and_normalize :: proc(t: ^testing.T) {
+	testing.expect_value(t, cycle_effort("none"), "low")
+	testing.expect_value(t, cycle_effort("low"), "medium")
+	testing.expect_value(t, cycle_effort("medium"), "high")
+	testing.expect_value(t, cycle_effort("high"), "none")
+
+	n1, ok1 := normalize_effort("off")
+	testing.expect(t, ok1 && n1 == "none", "off normalizes to none")
+	n2, ok2 := normalize_effort("med")
+	testing.expect(t, ok2 && n2 == "medium", "med normalizes to medium")
+	n3, ok3 := normalize_effort("HI")
+	testing.expect(t, ok3 && n3 == "high", "HI normalizes to high")
+	_, ok4 := normalize_effort("ultra")
+	testing.expect(t, !ok4, "unknown effort rejected")
+}
+
+@(test)
+test_pricing_and_format_usd :: proc(t: ^testing.T) {
+	// 2027-01-01 is a Friday. 12:00 UTC is off-peak; 02:00 UTC is peak (2x).
+	off_peak, _ := time.components_to_time(2027, 1, 1, 12, 0, 0)
+	peak, _ := time.components_to_time(2027, 1, 1, 2, 0, 0)
+	testing.expect(t, !is_peak_utc(off_peak), "12:00 UTC Fri should be off-peak")
+	testing.expect(t, is_peak_utc(peak), "02:00 UTC Fri should be peak")
+
+	u := Usage{
+		prompt_tokens            = 1_000_000,
+		prompt_cache_hit_tokens  = 800_000,
+		prompt_cache_miss_tokens = 200_000,
+		completion_tokens        = 100_000,
+	}
+	// Off-peak deepseek-flash: 0.8 * 0.003 + 0.2 * 0.15 + 0.1 * 0.60 = 0.0024 + 0.03 + 0.06 = 0.0924
+	c_off := calculate_usage_cost_usd("deepseek-flash", u, off_peak)
+	c_peak := calculate_usage_cost_usd("deepseek-flash", u, peak)
+	testing.expect(t, c_off > 0.0923 && c_off < 0.0925, "off-peak cost should be ~$0.0924")
+	testing.expect(t, c_peak > 0.1847 && c_peak < 0.1849, "peak cost should be 2x off-peak")
+
+	testing.expect_value(t, format_usd(0), "$0.00")
+	testing.expect_value(t, format_usd(0.0014), "$0.0014")
+	testing.expect_value(t, format_usd(0.125), "$0.125")
+	testing.expect_value(t, format_usd(2.5), "$2.50")
+}

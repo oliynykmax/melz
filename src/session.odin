@@ -11,8 +11,11 @@ import "core:time"
 
 Session_Usage :: struct {
 	total_prompt_tokens:     int,
+	total_cache_hit_tokens:  int,
+	total_cache_miss_tokens: int,
 	total_completion_tokens: int,
 	total_tokens:            int,
+	total_cost_usd:          f64,
 	last_prompt_tokens:      int,
 	api_calls:               int,
 	tool_calls:              int,
@@ -35,6 +38,7 @@ Session_Summary :: struct {
 	updated_at:   i64,
 	msg_count:    int,
 	total_tokens: int,
+	cost_usd:     f64,
 }
 
 @(private = "file")
@@ -104,8 +108,15 @@ derive_session_title :: proc(sess: ^Session) -> string {
 record_usage :: proc(sess: ^Session, u: Usage) {
 	sess.usage.api_calls += 1
 	sess.usage.total_prompt_tokens += u.prompt_tokens
+	sess.usage.total_cache_hit_tokens += u.prompt_cache_hit_tokens
+	sess.usage.total_cache_miss_tokens += u.prompt_cache_miss_tokens
 	sess.usage.total_completion_tokens += u.completion_tokens
 	sess.usage.total_tokens += u.total_tokens
+	if u.cost_usd > 0 {
+		sess.usage.total_cost_usd += u.cost_usd
+	} else if u.prompt_tokens > 0 || u.completion_tokens > 0 {
+		sess.usage.total_cost_usd += calculate_usage_cost_usd(sess.model, u, time.now())
+	}
 	if u.prompt_tokens > 0 {
 		sess.usage.last_prompt_tokens = u.prompt_tokens
 	} else {
@@ -148,10 +159,13 @@ save_session_to_path :: proc(sess: ^Session, path: string) -> bool {
 
 	fmt.sbprintf(
 		&b,
-		"  \"usage\": {{\"total_prompt_tokens\":%d,\"total_completion_tokens\":%d,\"total_tokens\":%d,\"last_prompt_tokens\":%d,\"api_calls\":%d,\"tool_calls\":%d,\"compactions\":%d}},\n",
+		"  \"usage\": {{\"total_prompt_tokens\":%d,\"total_cache_hit_tokens\":%d,\"total_cache_miss_tokens\":%d,\"total_completion_tokens\":%d,\"total_tokens\":%d,\"total_cost_usd\":%.6f,\"last_prompt_tokens\":%d,\"api_calls\":%d,\"tool_calls\":%d,\"compactions\":%d}},\n",
 		sess.usage.total_prompt_tokens,
+		sess.usage.total_cache_hit_tokens,
+		sess.usage.total_cache_miss_tokens,
 		sess.usage.total_completion_tokens,
 		sess.usage.total_tokens,
+		sess.usage.total_cost_usd,
 		sess.usage.last_prompt_tokens,
 		sess.usage.api_calls,
 		sess.usage.tool_calls,
@@ -200,8 +214,22 @@ list_session_summaries :: proc(cfg: Config, allocator := context.allocator) -> [
 				if root, ok_r := parsed.(json.Object); ok_r {
 					if t, ok_t := json_str(root, "title"); ok_t do sum.title = strings.clone(t, allocator)
 					if ua := json_int(root, "updated_at"); ua > 0 do sum.updated_at = i64(ua)
+					model := cfg.model
+					if m, ok_m := json_str(root, "model"); ok_m && len(m) > 0 do model = m
 					if u_obj, ok_u := root["usage"].(json.Object); ok_u {
 						sum.total_tokens = json_int(u_obj, "total_tokens")
+						cost := json_f64(u_obj, "total_cost_usd")
+						if cost > 0 {
+							sum.cost_usd = cost
+						} else {
+							sum.cost_usd = estimate_legacy_cost_usd(
+								model,
+								json_int(u_obj, "total_prompt_tokens"),
+								json_int(u_obj, "total_completion_tokens"),
+								json_int(u_obj, "total_cache_hit_tokens"),
+								json_int(u_obj, "total_cache_miss_tokens"),
+							)
+						}
 					}
 					if msgs, ok_m := root["messages"].(json.Array); ok_m {
 						sum.msg_count = len(msgs)
@@ -283,8 +311,11 @@ load_session :: proc(cfg: Config, id: string, allocator := context.allocator) ->
 
 	if u_obj, ok_u := root["usage"].(json.Object); ok_u {
 		sess.usage.total_prompt_tokens     = json_int(u_obj, "total_prompt_tokens")
+		sess.usage.total_cache_hit_tokens  = json_int(u_obj, "total_cache_hit_tokens")
+		sess.usage.total_cache_miss_tokens = json_int(u_obj, "total_cache_miss_tokens")
 		sess.usage.total_completion_tokens = json_int(u_obj, "total_completion_tokens")
 		sess.usage.total_tokens            = json_int(u_obj, "total_tokens")
+		sess.usage.total_cost_usd          = json_f64(u_obj, "total_cost_usd")
 		sess.usage.last_prompt_tokens      = json_int(u_obj, "last_prompt_tokens")
 		sess.usage.api_calls               = json_int(u_obj, "api_calls")
 		sess.usage.tool_calls              = json_int(u_obj, "tool_calls")

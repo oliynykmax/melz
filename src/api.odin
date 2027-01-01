@@ -26,9 +26,12 @@ Message :: struct {
 }
 
 Usage :: struct {
-	prompt_tokens:     int,
-	completion_tokens: int,
-	total_tokens:      int,
+	prompt_tokens:            int,
+	completion_tokens:        int,
+	total_tokens:             int,
+	prompt_cache_hit_tokens:  int,
+	prompt_cache_miss_tokens: int,
+	cost_usd:                 f64,
 }
 
 Chat_Result :: struct {
@@ -238,9 +241,21 @@ sse_handle_line :: proc(line: string, userdata: rawptr) {
 		pt := json_int(u_obj, "prompt_tokens")
 		ct := json_int(u_obj, "completion_tokens")
 		tt := json_int(u_obj, "total_tokens")
+		hit := json_int(u_obj, "prompt_cache_hit_tokens")
+		miss := json_int(u_obj, "prompt_cache_miss_tokens")
+		if hit == 0 {
+			if details, ok_d := u_obj["prompt_tokens_details"].(json.Object); ok_d {
+				hit = json_int(details, "cached_tokens")
+			}
+		}
+		if hit > 0 && miss == 0 && pt >= hit {
+			miss = pt - hit
+		}
 		if pt > 0 do acc.usage.prompt_tokens = pt
 		if ct > 0 do acc.usage.completion_tokens = ct
 		if tt > 0 do acc.usage.total_tokens = tt
+		if hit > 0 do acc.usage.prompt_cache_hit_tokens = hit
+		if miss > 0 do acc.usage.prompt_cache_miss_tokens = miss
 	}
 
 	choices, has_c := root["choices"].(json.Array)
@@ -391,6 +406,7 @@ call_deepseek_stream :: proc(
 			msg.tool_calls = calls[:]
 		}
 
+		acc.usage.cost_usd = calculate_usage_cost_usd(model, acc.usage, time.now())
 		return Chat_Result{
 			message = msg,
 			usage   = acc.usage,
@@ -420,6 +436,16 @@ json_int :: proc(obj: json.Object, key: string) -> int {
 	#partial switch v in val {
 	case json.Integer: return int(v)
 	case json.Float:   return int(v)
+	}
+	return 0
+}
+
+json_f64 :: proc(obj: json.Object, key: string) -> f64 {
+	val, exists := obj[key]
+	if !exists do return 0
+	#partial switch v in val {
+	case json.Float:   return v
+	case json.Integer: return f64(v)
 	}
 	return 0
 }
