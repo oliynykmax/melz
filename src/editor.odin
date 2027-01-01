@@ -1,0 +1,576 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+import "core:unicode/utf8"
+
+HISTORY_PATH :: ".melz/history"
+
+Input_Queue :: struct {
+	mu:      sync.Mutex,
+	cond:    sync.Cond,
+	pending: [dynamic]string,
+	steer:   [dynamic]string,
+	busy:    bool,
+	eof:     bool,
+}
+
+iq_set_busy :: proc(iq: ^Input_Queue, busy: bool) {
+	if iq == nil do return
+	sync.mutex_lock(&iq.mu)
+	iq.busy = busy
+	sync.mutex_unlock(&iq.mu)
+}
+
+iq_counts :: proc(iq: ^Input_Queue) -> (pending: int, steer: int, busy: bool) {
+	if iq == nil do return 0, 0, false
+	sync.mutex_lock(&iq.mu)
+	defer sync.mutex_unlock(&iq.mu)
+	return len(iq.pending), len(iq.steer), iq.busy
+}
+
+iq_pop_next :: proc(iq: ^Input_Queue) -> (line: string, from_queue: bool, ok: bool) {
+	sync.mutex_lock(&iq.mu)
+	defer sync.mutex_unlock(&iq.mu)
+
+	if len(iq.pending) > 0 {
+		msg := iq.pending[0]
+		ordered_remove(&iq.pending, 0)
+		return msg, true, true
+	}
+
+	for len(iq.pending) == 0 && !iq.eof {
+		sync.cond_wait(&iq.cond, &iq.mu)
+	}
+	if len(iq.pending) == 0 {
+		return "", false, false
+	}
+	msg := iq.pending[0]
+	ordered_remove(&iq.pending, 0)
+	return msg, false, true
+}
+
+iq_drain_steer :: proc(iq: ^Input_Queue, allocator := context.allocator) -> []string {
+	if iq == nil do return nil
+	sync.mutex_lock(&iq.mu)
+	defer sync.mutex_unlock(&iq.mu)
+	if len(iq.steer) == 0 do return nil
+
+	out := make([]string, len(iq.steer), allocator)
+	for s, i in iq.steer {
+		out[i] = s
+	}
+	clear(&iq.steer)
+	return out
+}
+
+Term_Raw_State :: struct {
+	active: bool,
+	orig:   posix.termios,
+}
+
+term_enable_raw :: proc() -> Term_Raw_State {
+	if !os.is_tty(os.stdin) {
+		return {}
+	}
+	orig: posix.termios
+	if posix.tcgetattr(posix.STDIN_FILENO, &orig) != .OK {
+		return {}
+	}
+	raw := orig
+	raw.c_iflag -= {.ICRNL, .IXON, .BRKINT, .INPCK, .ISTRIP}
+	raw.c_lflag -= {.ECHO, .ICANON, .IEXTEN, .ISIG}
+	raw.c_cc[.VMIN] = 1
+	raw.c_cc[.VTIME] = 0
+
+	if posix.tcsetattr(posix.STDIN_FILENO, .TCSAFLUSH, &raw) != .OK {
+		return {}
+	}
+	// Enable bracketed paste (keep mouse capture OFF so native terminal drag-select works!)
+	_, _ = os.write(os.stdout, transmute([]byte)string("\x1b[?2004h"))
+	return Term_Raw_State{active = true, orig = orig}
+}
+
+term_disable_raw :: proc(st: ^Term_Raw_State) {
+	if !st.active do return
+	_, _ = os.write(os.stdout, transmute([]byte)string("\x1b[?2004l"))
+	_ = posix.tcsetattr(posix.STDIN_FILENO, .TCSAFLUSH, &st.orig)
+	st.active = false
+}
+
+load_history :: proc(allocator := context.allocator) -> [dynamic]string {
+	hist := make([dynamic]string, 0, 64, allocator)
+	data, err := os.read_entire_file(HISTORY_PATH, context.temp_allocator)
+	if err != nil do return hist
+	for line in strings.split_lines(string(data), context.temp_allocator) {
+		t := strings.trim_space(line)
+		if len(t) > 0 {
+			unesc, _ := strings.replace_all(t, "\\n", "\n", allocator)
+			append(&hist, unesc)
+		}
+	}
+	return hist
+}
+
+append_history :: proc(hist: ^[dynamic]string, line: string) {
+	if len(line) == 0 do return
+	if len(hist^) > 0 && hist^[len(hist^) - 1] == line do return
+	append(hist, strings.clone(line))
+	os.make_directory_all(".melz")
+	escaped, _ := strings.replace_all(line, "\n", "\\n", context.temp_allocator)
+	if f, err := os.open(HISTORY_PATH, {.Write, .Create, .Append}, os.Permissions_Read_All + {.Write_User}); err == nil {
+		defer os.close(f)
+		_, _ = os.write(f, transmute([]byte)escaped)
+		_, _ = os.write(f, []byte{'\n'})
+	}
+}
+
+@(private = "file")
+Editor :: struct {
+	buf:          [dynamic]byte,
+	cursor:       int, // always aligned on a UTF-8 rune boundary
+	sel_anchor:   int, // -1 when no selection
+	in_paste:     bool,
+	hist:         [dynamic]string,
+	hist_idx:     int,
+	ac_idx:       int, // selected index in slash autocomplete popup
+	ctrl_c_armed: bool,
+	last_ctrl_c:  time.Time,
+}
+
+prev_rune_start :: proc(buf: []byte, pos: int) -> int {
+	if pos <= 0 do return 0
+	p := pos - 1
+	// Walk back over UTF-8 continuation bytes (10xxxxxx)
+	for p > 0 && (buf[p] & 0xC0) == 0x80 {
+		p -= 1
+	}
+	return p
+}
+
+next_rune_end :: proc(buf: []byte, pos: int) -> int {
+	if pos >= len(buf) do return len(buf)
+	_, sz := utf8.decode_rune_in_bytes(buf[pos:])
+	if sz <= 0 do sz = 1
+	return min(len(buf), pos + sz)
+}
+
+@(private = "file")
+editor_clear_sel :: proc(ed: ^Editor) {
+	ed.sel_anchor = -1
+}
+
+@(private = "file")
+editor_copy_selection :: proc(ed: ^Editor) {
+	if ed.sel_anchor < 0 || ed.sel_anchor == ed.cursor do return
+	lo := min(ed.sel_anchor, ed.cursor)
+	hi := max(ed.sel_anchor, ed.cursor)
+	if lo >= 0 && hi <= len(ed.buf) && hi > lo {
+		copy_to_clipboard(string(ed.buf[lo:hi]))
+	}
+}
+
+@(private = "file")
+editor_insert_byte :: proc(ed: ^Editor, b: byte) {
+	editor_clear_sel(ed)
+	if ed.cursor >= len(ed.buf) {
+		append(&ed.buf, b)
+		ed.cursor = len(ed.buf)
+	} else {
+		inject_at(&ed.buf, ed.cursor, b)
+		ed.cursor += 1
+	}
+}
+
+@(private = "file")
+editor_delete_range :: proc(ed: ^Editor, lo, hi: int) {
+	if lo < 0 || hi <= lo || hi > len(ed.buf) do return
+	remove_range(&ed.buf, lo, hi)
+	ed.cursor = lo
+}
+
+@(private = "file")
+editor_word_left :: proc(ed: ^Editor) {
+	for ed.cursor > 0 && ed.buf[ed.cursor - 1] == ' ' do ed.cursor -= 1
+	for ed.cursor > 0 && ed.buf[ed.cursor - 1] != ' ' {
+		ed.cursor = prev_rune_start(ed.buf[:], ed.cursor)
+	}
+}
+
+@(private = "file")
+editor_word_right :: proc(ed: ^Editor) {
+	for ed.cursor < len(ed.buf) && ed.buf[ed.cursor] != ' ' {
+		ed.cursor = next_rune_end(ed.buf[:], ed.cursor)
+	}
+	for ed.cursor < len(ed.buf) && ed.buf[ed.cursor] == ' ' do ed.cursor += 1
+}
+
+@(private = "file")
+editor_sync_to_app :: proc(app: ^Tui_App, ed: ^Editor) {
+	// Keep ac_idx clamped to active slash matches
+	matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+	if len(matches) == 0 {
+		ed.ac_idx = 0
+	} else if ed.ac_idx >= len(matches) {
+		ed.ac_idx = len(matches) - 1
+	} else if ed.ac_idx < 0 {
+		ed.ac_idx = 0
+	}
+
+	sync.mutex_lock(&app.ui_mu)
+	delete(app.ed_text)
+	app.ed_text = strings.clone(string(ed.buf[:]))
+	app.ed_cursor = ed.cursor
+	app.ed_sel_anchor = ed.sel_anchor
+	app.ed_ac_idx = ed.ac_idx
+	app.ctrl_c_armed = ed.ctrl_c_armed
+	sync.mutex_unlock(&app.ui_mu)
+	tui_rerender(app)
+}
+
+// raw_stdin_reader_proc runs in the dedicated input thread when stdin is a TTY.
+raw_stdin_reader_proc :: proc(app: ^Tui_App) {
+	iq := app.iq
+	ed := Editor{
+		buf        = make([dynamic]byte, 0, 256),
+		sel_anchor = -1,
+		hist       = load_history(),
+	}
+	ed.hist_idx = len(ed.hist)
+
+	chunk: [256]byte
+	for {
+		defer free_all(context.temp_allocator)
+
+		n, err := os.read(os.stdin, chunk[:])
+		if n <= 0 || err != nil {
+			sync.mutex_lock(&iq.mu)
+			iq.eof = true
+			sync.cond_signal(&iq.cond)
+			sync.mutex_unlock(&iq.mu)
+			return
+		}
+
+		clear_screen := false
+		i := 0
+		for i < n {
+			b := chunk[i]
+			i += 1
+
+			if b == 0x1b {
+				if i >= n {
+					editor_clear_sel(&ed)
+					continue
+				}
+				next := chunk[i]
+				i += 1
+
+				if next == '\r' || next == '\n' {
+					editor_insert_byte(&ed, '\n')
+					continue
+				}
+				if next == 'b' || next == 'B' {
+					editor_clear_sel(&ed)
+					editor_word_left(&ed)
+					continue
+				}
+				if next == 'f' || next == 'F' {
+					editor_clear_sel(&ed)
+					editor_word_right(&ed)
+					continue
+				}
+
+				if next == '[' {
+					seq_start := i
+					for i < n && !((chunk[i] >= 'A' && chunk[i] <= 'Z') || (chunk[i] >= 'a' && chunk[i] <= 'z') || chunk[i] == '~') {
+						i += 1
+					}
+					if i < n {
+						term_ch := chunk[i]
+						seq := string(chunk[seq_start:i])
+						i += 1
+
+						if term_ch == '~' && seq == "200" {
+							ed.in_paste = true
+							continue
+						}
+						if term_ch == '~' && seq == "201" {
+							ed.in_paste = false
+							continue
+						}
+
+						switch term_ch {
+						case 'A': // Up arrow -> autocomplete prev if open, else history prev
+							editor_clear_sel(&ed)
+							matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+							if len(matches) > 0 {
+								ed.ac_idx = (ed.ac_idx - 1 + len(matches)) % len(matches)
+							} else if ed.hist_idx > 0 {
+								ed.hist_idx -= 1
+								clear(&ed.buf)
+								append(&ed.buf, ..transmute([]byte)ed.hist[ed.hist_idx])
+								ed.cursor = len(ed.buf)
+							}
+						case 'B': // Down arrow -> autocomplete next if open, else history next
+							editor_clear_sel(&ed)
+							matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+							if len(matches) > 0 {
+								ed.ac_idx = (ed.ac_idx + 1) % len(matches)
+							} else if ed.hist_idx < len(ed.hist) - 1 {
+								ed.hist_idx += 1
+								clear(&ed.buf)
+								append(&ed.buf, ..transmute([]byte)ed.hist[ed.hist_idx])
+								ed.cursor = len(ed.buf)
+							} else {
+								ed.hist_idx = len(ed.hist)
+								clear(&ed.buf)
+								ed.cursor = 0
+							}
+						case 'D':
+							if seq == "1;2" {
+								if ed.sel_anchor < 0 do ed.sel_anchor = ed.cursor
+								ed.cursor = prev_rune_start(ed.buf[:], ed.cursor)
+								editor_copy_selection(&ed)
+							} else if seq == "1;5" {
+								editor_clear_sel(&ed)
+								editor_word_left(&ed)
+							} else {
+								editor_clear_sel(&ed)
+								ed.cursor = prev_rune_start(ed.buf[:], ed.cursor)
+							}
+						case 'C':
+							if seq == "1;2" {
+								if ed.sel_anchor < 0 do ed.sel_anchor = ed.cursor
+								ed.cursor = next_rune_end(ed.buf[:], ed.cursor)
+								editor_copy_selection(&ed)
+							} else if seq == "1;5" {
+								editor_clear_sel(&ed)
+								editor_word_right(&ed)
+							} else {
+								editor_clear_sel(&ed)
+								ed.cursor = next_rune_end(ed.buf[:], ed.cursor)
+							}
+						case 'H':
+							editor_clear_sel(&ed)
+							ed.cursor = 0
+						case 'F':
+							editor_clear_sel(&ed)
+							ed.cursor = len(ed.buf)
+						case '~':
+							if seq == "3" && ed.cursor < len(ed.buf) {
+								editor_clear_sel(&ed)
+								end := next_rune_end(ed.buf[:], ed.cursor)
+								editor_delete_range(&ed, ed.cursor, end)
+							} else if seq == "1" || seq == "7" {
+								editor_clear_sel(&ed)
+								ed.cursor = 0
+							} else if seq == "4" || seq == "8" {
+								editor_clear_sel(&ed)
+								ed.cursor = len(ed.buf)
+							}
+						}
+					}
+				}
+				continue
+			}
+
+			if ed.in_paste {
+				editor_insert_byte(&ed, b == '\r' ? '\n' : b)
+				continue
+			}
+
+			if b != 0x03 {
+				ed.ctrl_c_armed = false
+			}
+
+			switch b {
+			case 0x03: // Ctrl+C
+				sync.mutex_lock(&iq.mu)
+				busy := iq.busy
+				sync.mutex_unlock(&iq.mu)
+				if busy {
+					ed.ctrl_c_armed = false
+					set_turn_cancelled(true)
+					renderer_commit(&app.renderer, fmt.tprintf("%s[interrupting turn (Ctrl+C)...]%s", C_YELLOW, C_RESET))
+				} else if len(ed.buf) > 0 {
+					ed.ctrl_c_armed = false
+					clear(&ed.buf)
+					ed.cursor = 0
+					editor_clear_sel(&ed)
+				} else {
+					now := time.now()
+					if ed.ctrl_c_armed && time.duration_seconds(time.diff(ed.last_ctrl_c, now)) <= 2.0 {
+						sync.mutex_lock(&iq.mu)
+						iq.eof = true
+						sync.cond_signal(&iq.cond)
+						sync.mutex_unlock(&iq.mu)
+						return
+					}
+					ed.ctrl_c_armed = true
+					ed.last_ctrl_c = now
+				}
+
+			case 0x04: // Ctrl+D
+				sync.mutex_lock(&iq.mu)
+				busy := iq.busy
+				if !busy && len(ed.buf) == 0 {
+					iq.eof = true
+					sync.cond_signal(&iq.cond)
+					sync.mutex_unlock(&iq.mu)
+					return
+				}
+				sync.mutex_unlock(&iq.mu)
+
+			case 0x01:
+				editor_clear_sel(&ed)
+				ed.cursor = 0
+
+			case 0x05:
+				editor_clear_sel(&ed)
+				ed.cursor = len(ed.buf)
+
+			case 0x0b:
+				editor_clear_sel(&ed)
+				if ed.cursor < len(ed.buf) do resize(&ed.buf, ed.cursor)
+
+			case 0x15:
+				editor_clear_sel(&ed)
+				editor_delete_range(&ed, 0, ed.cursor)
+
+			case 0x17:
+				editor_clear_sel(&ed)
+				old_c := ed.cursor
+				editor_word_left(&ed)
+				editor_delete_range(&ed, ed.cursor, old_c)
+
+			case 0x0c:
+				clear_screen = true
+
+			case 0x09: // Tab -> complete highlighted slash command
+				matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+				if len(matches) > 0 {
+					idx := clamp(ed.ac_idx, 0, len(matches) - 1)
+					chosen := matches[idx]
+					clear(&ed.buf)
+					append(&ed.buf, ..transmute([]byte)chosen.name)
+					if chosen.has_args {
+						append(&ed.buf, ' ')
+					}
+					ed.cursor = len(ed.buf)
+					ed.ac_idx = 0
+					editor_clear_sel(&ed)
+				}
+
+			case 0x0a:
+				editor_insert_byte(&ed, '\n')
+
+			case 0x7f, 0x08: // UTF-8 safe Backspace
+				editor_clear_sel(&ed)
+				if ed.cursor > 0 {
+					start := prev_rune_start(ed.buf[:], ed.cursor)
+					editor_delete_range(&ed, start, ed.cursor)
+				}
+
+			case '\r':
+				line := strings.trim_space(string(ed.buf[:]))
+				// If user hit Enter on a partial slash command (e.g. "/comp"), resolve to highlighted match
+				if matches := match_slash_commands(line, context.temp_allocator); len(matches) > 0 {
+					idx := clamp(ed.ac_idx, 0, len(matches) - 1)
+					if matches[idx].name != line {
+						line = matches[idx].name
+					}
+				}
+				clear(&ed.buf)
+				ed.cursor = 0
+				ed.ac_idx = 0
+				editor_clear_sel(&ed)
+				if len(line) == 0 do continue
+				append_history(&ed.hist, line)
+				ed.hist_idx = len(ed.hist)
+				iq_submit_line(app, line)
+
+			case:
+				if b >= 0x20 {
+					editor_insert_byte(&ed, b)
+				}
+			}
+		}
+
+		editor_sync_to_app(app, &ed)
+		if clear_screen {
+			renderer_clear_screen(&app.renderer)
+		}
+	}
+}
+
+// piped_stdin_reader_proc reads 4KB chunks when stdin is not a TTY.
+piped_stdin_reader_proc :: proc(app: ^Tui_App) {
+	iq := app.iq
+	line_buf := make([dynamic]byte, 0, 1024)
+	chunk: [4096]byte
+	for {
+		defer free_all(context.temp_allocator)
+
+		n, err := os.read(os.stdin, chunk[:])
+		if n > 0 {
+			for b in chunk[:n] {
+				if b == '\n' {
+					line := strings.trim_space(string(line_buf[:]))
+					clear(&line_buf)
+					if len(line) > 0 do iq_submit_line(app, line)
+				} else if b != '\r' {
+					append(&line_buf, b)
+				}
+			}
+		}
+		if n <= 0 || err != nil {
+			if len(line_buf) > 0 {
+				line := strings.trim_space(string(line_buf[:]))
+				if len(line) > 0 do iq_submit_line(app, line)
+			}
+			sync.mutex_lock(&iq.mu)
+			iq.eof = true
+			sync.cond_signal(&iq.cond)
+			sync.mutex_unlock(&iq.mu)
+			return
+		}
+	}
+}
+
+iq_submit_line :: proc(app: ^Tui_App, line: string) {
+	iq := app.iq
+	sync.mutex_lock(&iq.mu)
+	if iq.busy {
+		if strings.has_prefix(line, ">") && len(line) > 1 {
+			msg := strings.clone(strings.trim_space(line[1:]))
+			append(&iq.steer, msg)
+			sync.mutex_unlock(&iq.mu)
+			renderer_commit(&app.renderer, fmt.tprintf("%s[steer queued]%s %s", C_MAGENTA, C_RESET, msg))
+			tui_rerender(app)
+			return
+		} else if strings.has_prefix(line, "/steer ") && len(line) > 7 {
+			msg := strings.clone(strings.trim_space(line[7:]))
+			append(&iq.steer, msg)
+			sync.mutex_unlock(&iq.mu)
+			renderer_commit(&app.renderer, fmt.tprintf("%s[steer queued]%s %s", C_MAGENTA, C_RESET, msg))
+			tui_rerender(app)
+			return
+		} else {
+			msg := strings.clone(line)
+			append(&iq.pending, msg)
+			qlen := len(iq.pending)
+			sync.mutex_unlock(&iq.mu)
+			renderer_commit(&app.renderer, fmt.tprintf("%s[queued #%d]%s %s", C_YELLOW, qlen, C_RESET, msg))
+			tui_rerender(app)
+			return
+		}
+	} else {
+		append(&iq.pending, strings.clone(line))
+		sync.cond_signal(&iq.cond)
+	}
+	sync.mutex_unlock(&iq.mu)
+}

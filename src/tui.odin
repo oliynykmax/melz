@@ -1,0 +1,549 @@
+package main
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+
+// ANSI color helpers
+C_RESET   :: "\x1b[0m"
+C_BOLD    :: "\x1b[1m"
+C_DIM     :: "\x1b[2m"
+C_CYAN    :: "\x1b[36m"
+C_GREEN   :: "\x1b[32m"
+C_YELLOW  :: "\x1b[33m"
+C_RED     :: "\x1b[31m"
+C_MAGENTA :: "\x1b[35m"
+C_BLUE    :: "\x1b[34m"
+
+Tool_Record :: struct {
+	id:      int,
+	name:    string,
+	label:   string,
+	output:  string,
+	lines:   int,
+	bytes:   int,
+	exit_ok: bool,
+}
+
+// Tui_App is the single view-model rendered by Renderer.
+Tui_App :: struct {
+	renderer:        Renderer,
+	ui_mu:           sync.Mutex,
+
+	sess:            ^Session,
+	cfg:             ^Config,
+	skills:          []Skill,
+	sec_src:         Secret_Source,
+	iq:              ^Input_Queue,
+
+	tool_log:        [dynamic]Tool_Record,
+	expand_all:      bool,
+	last_snapshot:   Git_Snapshot,
+	last_assistant:  string,
+
+	// Live region state (protected by ui_mu)
+	ed_text:          string,
+	ed_cursor:        int,
+	ed_sel_anchor:    int,
+	ed_ac_idx:        int,
+	ctrl_c_armed:     bool,
+	status_text:     string,
+	git_summary:     string, // cached; never spawns git inside tui_rerender!
+	live_thinking:   strings.Builder,
+	live_content:    strings.Builder,
+	spinner_tick:    int,
+	last_stream_draw: time.Time,
+}
+
+@(private = "file")
+SPINNER_FRAMES := [?]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+@(private = "file")
+write_repeat :: proc(b: ^strings.Builder, s: string, count: int) {
+	for _ in 0 ..< count {
+		strings.write_string(b, s)
+	}
+}
+
+@(private = "file")
+fmt_k :: proc(n: int) -> string {
+	if n >= 1000 {
+		return fmt.tprintf("%.1fk", f64(n) / 1000.0)
+	}
+	return fmt.tprintf("%d", n)
+}
+
+tui_refresh_git :: proc(app: ^Tui_App) {
+	if app == nil do return
+	summary := git_status_summary()
+	sync.mutex_lock(&app.ui_mu)
+	delete(app.git_summary)
+	app.git_summary = summary
+	sync.mutex_unlock(&app.ui_mu)
+}
+
+// tui_rerender builds the entire bottom live region and hands it to Renderer as one atomic frame.
+tui_rerender :: proc(app: ^Tui_App) {
+	if app == nil do return
+
+	w := renderer_term_width()
+	inner := w - 2
+	if inner < 36 do inner = 36
+
+	lines := make([dynamic]string, 0, 16, context.temp_allocator)
+	pending_n, steer_n, busy := iq_counts(app.iq)
+
+	sync.mutex_lock(&app.ui_mu)
+	ed_text := strings.clone(app.ed_text, context.temp_allocator)
+	ed_cursor := app.ed_cursor
+	ed_sel := app.ed_sel_anchor
+	ed_ac_idx := app.ed_ac_idx
+	ctrl_c_armed := app.ctrl_c_armed
+	status_text := strings.clone(app.status_text, context.temp_allocator)
+	git_s := strings.clone(app.git_summary, context.temp_allocator)
+	think_s := strings.clone(strings.to_string(app.live_thinking), context.temp_allocator)
+	content_s := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
+	spin_idx := app.spinner_tick % len(SPINNER_FRAMES)
+	sync.mutex_unlock(&app.ui_mu)
+
+	// 1. Live activity / streaming preview (compact, width-clamped)
+	if busy {
+		append(&lines, "")
+		if len(think_s) > 0 && app.cfg.show_thinking {
+			t_lines := strings.split_lines(strings.trim_space(think_s), context.temp_allocator)
+			start := len(t_lines) > 2 ? len(t_lines) - 2 : 0
+			for i := start; i < len(t_lines); i += 1 {
+				append(&lines, fmt.tprintf("%s  │ %s%s", C_DIM, clamp_plain(t_lines[i], w - 6), C_RESET))
+			}
+		}
+		if len(content_s) > 0 {
+			c_lines := strings.split_lines(strings.trim_right(content_s, "\n"), context.temp_allocator)
+			start := len(c_lines) > 4 ? len(c_lines) - 4 : 0
+			for i := start; i < len(c_lines); i += 1 {
+				append(&lines, fmt.tprintf("  %s", clamp_plain(c_lines[i], w - 4)))
+			}
+		}
+		if len(status_text) > 0 {
+			append(&lines, fmt.tprintf("  %s%s %s%s", C_DIM, SPINNER_FRAMES[spin_idx], clamp_plain(status_text, w - 6), C_RESET))
+		}
+	}
+
+	// Breathing room above prompt box
+	append(&lines, "")
+
+	// 2. Prompt outline box (yellow in `!` shell mode, cyan normally)
+	is_shell_mode := strings.has_prefix(ed_text, "!")
+	box_color := is_shell_mode ? C_YELLOW : C_CYAN
+
+	top_b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&top_b, "%s╭", box_color)
+	write_repeat(&top_b, "─", inner)
+	fmt.sbprintf(&top_b, "╮%s", C_RESET)
+	append(&lines, strings.to_string(top_b))
+
+	ed_lines := strings.split(ed_text, "\n", context.temp_allocator)
+	if len(ed_lines) == 0 do ed_lines = []string{""}
+
+	cur_ed_line := 0
+	cur_ed_col := 0
+	byte_pos := 0
+	for li := 0; li < len(ed_lines); li += 1 {
+		llen := len(ed_lines[li])
+		if ed_cursor >= byte_pos && ed_cursor <= byte_pos + llen {
+			cur_ed_line = li
+			cur_ed_col = ed_cursor - byte_pos
+			break
+		}
+		byte_pos += llen + 1
+	}
+
+	text_cap := inner - 4
+	if text_cap < 10 do text_cap = 10
+
+	cursor_row := len(lines) + cur_ed_line
+	cursor_col := 5
+
+	sel_lo := -1
+	sel_hi := -1
+	if ed_sel >= 0 && ed_sel != ed_cursor {
+		sel_lo = min(ed_sel, ed_cursor)
+		sel_hi = max(ed_sel, ed_cursor)
+	}
+
+	line_start_off := 0
+	for el, li in ed_lines {
+		prompt_sigil := is_shell_mode ? fmt.tprintf("%s%s!%s ", C_BOLD, C_YELLOW, C_RESET) : fmt.tprintf("%s%s>%s ", C_BOLD, C_GREEN, C_RESET)
+		prefix := li == 0 ? prompt_sigil : "  "
+
+		// Compute rune-accurate display column for cursor on this line
+		view_start := 0
+		if li == cur_ed_line && visible_len(el[:cur_ed_col]) > text_cap {
+			// Trim from left until cursor fits within text_cap
+			for view_start < cur_ed_col && visible_len(el[view_start:cur_ed_col]) > text_cap {
+				view_start = next_rune_end(transmute([]byte)el, view_start)
+			}
+		}
+		view_end := view_start
+		for view_end < len(el) && visible_len(el[view_start:view_end]) < text_cap {
+			next_e := next_rune_end(transmute([]byte)el, view_end)
+			if visible_len(el[view_start:next_e]) > text_cap do break
+			view_end = next_e
+		}
+		visible_slice := el[view_start:view_end]
+		if li == cur_ed_line {
+			cursor_col = 5 + visible_len(el[view_start:min(cur_ed_col, len(el))])
+		}
+
+		rb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&rb, "%s│%s %s", box_color, C_RESET, prefix)
+
+		l_lo := sel_lo - (line_start_off + view_start)
+		l_hi := sel_hi - (line_start_off + view_start)
+		if sel_lo >= 0 && l_hi > 0 && l_lo < len(visible_slice) {
+			cl_lo := clamp(l_lo, 0, len(visible_slice))
+			cl_hi := clamp(l_hi, 0, len(visible_slice))
+			fmt.sbprintf(&rb, "%s\x1b[7m%s\x1b[27m%s",
+				visible_slice[:cl_lo], visible_slice[cl_lo:cl_hi], visible_slice[cl_hi:])
+		} else {
+			strings.write_string(&rb, visible_slice)
+		}
+
+		pad := text_cap - visible_len(visible_slice)
+		if pad > 0 do write_repeat(&rb, " ", pad)
+		fmt.sbprintf(&rb, " %s│%s", box_color, C_RESET)
+		append(&lines, strings.to_string(rb))
+
+		line_start_off += len(el) + 1
+	}
+
+	bot_b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&bot_b, "%s╰", box_color)
+	write_repeat(&bot_b, "─", inner)
+	fmt.sbprintf(&bot_b, "╯%s", C_RESET)
+	append(&lines, strings.to_string(bot_b))
+
+	// 3. Slash-command autocomplete popup (when typing `/` with no space yet)
+	max_cols := w - 3
+	if max_cols < 36 do max_cols = 36
+
+	if ac_matches := match_slash_commands(ed_text, context.temp_allocator); len(ac_matches) > 0 {
+		sel := clamp(ed_ac_idx, 0, len(ac_matches) - 1)
+		max_vis := 6
+		win_start := 0
+		if sel >= max_vis {
+			win_start = sel - max_vis + 1
+		}
+		win_end := min(len(ac_matches), win_start + max_vis)
+
+		for i := win_start; i < win_end; i += 1 {
+			m := ac_matches[i]
+			sig := len(m.args) > 0 ? fmt.tprintf("%s %s", m.name, m.args) : m.name
+			row_plain := clamp_plain(fmt.tprintf("%-22s  %s", sig, m.desc), max_cols - 2)
+			if i == sel {
+				append(&lines, fmt.tprintf("  %s%s▸ %s%s", C_BOLD, C_CYAN, row_plain, C_RESET))
+			} else {
+				append(&lines, fmt.tprintf("    %s%s%s", C_DIM, row_plain, C_RESET))
+			}
+		}
+		if len(ac_matches) > max_vis {
+			append(&lines, fmt.tprintf("  %s  (%d/%d · ↑/↓ select · Tab complete)%s", C_DIM, sel + 1, len(ac_matches), C_RESET))
+		}
+	}
+
+	// 4. Single calm status line strictly BELOW the prompt box / autocomplete
+
+	pct := context_pct(app.sess, app.cfg^)
+	status_b := strings.builder_make(context.temp_allocator)
+	status_color := C_DIM
+
+	if ctrl_c_armed {
+		status_color = C_YELLOW
+		strings.write_string(&status_b, "Press Ctrl+C again to exit")
+	} else if is_shell_mode {
+		status_color = C_YELLOW
+		strings.write_string(&status_b, "shell mode · runs directly in bash")
+	} else {
+		fmt.sbprintf(&status_b, "%s (%s)  ·  ctx %d%%", app.sess.model, app.sess.effort, pct)
+		if app.sess.usage.total_tokens > 0 {
+			fmt.sbprintf(&status_b, "  ·  %s tok", fmt_k(app.sess.usage.total_tokens))
+		}
+		if len(git_s) > 0 {
+			fmt.sbprintf(&status_b, "  ·  %s", git_s)
+		}
+		if pending_n > 0 {
+			fmt.sbprintf(&status_b, "  ·  queued %d", pending_n)
+		}
+		if steer_n > 0 {
+			fmt.sbprintf(&status_b, "  ·  steer %d", steer_n)
+		}
+		if pct >= 80 {
+			status_color = C_RED
+		} else if pct >= 55 {
+			status_color = C_YELLOW
+		}
+	}
+	append(&lines, fmt.tprintf("  %s%s%s", status_color, clamp_plain(strings.to_string(status_b), max_cols), C_RESET))
+
+	renderer_render(&app.renderer, lines[:], cursor_row, cursor_col)
+}
+
+app_set_status :: proc(app: ^Tui_App, msg: string) {
+	if app == nil do return
+	sync.mutex_lock(&app.ui_mu)
+	delete(app.status_text)
+	app.status_text = strings.clone(msg)
+	app.spinner_tick += 1
+	sync.mutex_unlock(&app.ui_mu)
+	tui_rerender(app)
+}
+
+app_clear_stream :: proc(app: ^Tui_App) {
+	if app == nil do return
+	sync.mutex_lock(&app.ui_mu)
+	strings.builder_reset(&app.live_thinking)
+	strings.builder_reset(&app.live_content)
+	delete(app.status_text)
+	app.status_text = ""
+	sync.mutex_unlock(&app.ui_mu)
+	tui_rerender(app)
+}
+
+// --- Turn_Hooks callbacks for TUI mode ---
+
+tui_log_cb :: proc(msg: string, ud: rawptr) {
+	app := cast(^Tui_App)ud
+	if app != nil do renderer_commit(&app.renderer, msg)
+}
+
+@(private = "file")
+tui_status_cb :: proc(msg: string, ud: rawptr) {
+	app_set_status(cast(^Tui_App)ud, msg)
+}
+
+@(private = "file")
+tui_clear_stream_cb :: proc(ud: rawptr) {
+	app_clear_stream(cast(^Tui_App)ud)
+}
+
+@(private = "file")
+tui_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
+	app := cast(^Tui_App)ud
+	if app == nil do return
+
+	now := time.now()
+	should_draw := false
+
+	sync.mutex_lock(&app.ui_mu)
+	switch kind {
+	case .Reasoning:
+		strings.write_string(&app.live_thinking, text)
+	case .Content:
+		strings.write_string(&app.live_content, text)
+	}
+	if time.duration_milliseconds(time.diff(app.last_stream_draw, now)) >= 33 {
+		app.last_stream_draw = now
+		app.spinner_tick += 1
+		should_draw = true
+	}
+	sync.mutex_unlock(&app.ui_mu)
+
+	if should_draw {
+		tui_rerender(app)
+	}
+}
+
+@(private = "file")
+tui_assistant_cb :: proc(msg: Message, ud: rawptr) {
+	app := cast(^Tui_App)ud
+	if app == nil do return
+
+	if app.cfg.show_thinking && len(msg.reasoning_content) > 0 {
+		tb := strings.builder_make(context.temp_allocator)
+		for line in strings.split_lines(strings.trim_space(msg.reasoning_content), context.temp_allocator) {
+			fmt.sbprintf(&tb, "%s  │ %s%s\n", C_DIM, line, C_RESET)
+		}
+		renderer_commit(&app.renderer, strings.trim_right(strings.to_string(tb), "\n"))
+	}
+	if len(msg.content) > 0 {
+		app.last_assistant = msg.content
+		rendered := render_markdown(msg.content, context.temp_allocator)
+		renderer_commit(&app.renderer, fmt.tprintf("\n%s", strings.trim_right(rendered, "\n")))
+	}
+}
+
+@(private = "file")
+tui_tool_start_cb :: proc(tc: Tool_Call, ud: rawptr) {
+	app := cast(^Tui_App)ud
+	app_set_status(app, fmt.tprintf("running %s: %s", tc.name, extract_tool_label(tc)))
+}
+
+@(private = "file")
+tui_tool_end_cb :: proc(tc: Tool_Call, out: string, ud: rawptr) {
+	app := cast(^Tui_App)ud
+	if app == nil do return
+
+	label := extract_tool_label(tc)
+	lines := strings.split_lines(strings.trim_space(out), context.temp_allocator)
+	line_count := len(strings.trim_space(out)) == 0 ? 0 : len(lines)
+	exit_ok := !strings.has_prefix(out, "exit_code:") || strings.has_prefix(out, "exit_code: 0")
+	id := len(app.tool_log) + 1
+
+	rec := Tool_Record{
+		id      = id,
+		name    = strings.clone(tc.name),
+		label   = strings.clone(label),
+		output  = strings.clone(out),
+		lines   = line_count,
+		bytes   = len(out),
+		exit_ok = exit_ok,
+	}
+	append(&app.tool_log, rec)
+
+	icon := exit_ok ? fmt.tprintf("%s▸%s", C_GREEN, C_RESET) : fmt.tprintf("%s▸%s", C_RED, C_RESET)
+	name_col := tc.name == "codemode" ? C_BLUE : C_CYAN
+	renderer_commit(&app.renderer, fmt.tprintf("  %s %s%s%s  %s  %s(%dL · #%d)%s",
+		icon, name_col, tc.name, C_RESET, label, C_DIM, line_count, id, C_RESET))
+
+	if app.expand_all {
+		renderer_commit(&app.renderer, format_expanded_tool(rec))
+	}
+}
+
+@(private = "file")
+tui_drain_steer_cb :: proc(ud: rawptr) -> []string {
+	app := cast(^Tui_App)ud
+	if app == nil do return nil
+	return iq_drain_steer(app.iq, context.temp_allocator)
+}
+
+tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
+	app.last_snapshot = git_capture_snapshot(len(app.sess.messages))
+	iq_set_busy(app.iq, true)
+	defer {
+		iq_set_busy(app.iq, false)
+		tui_refresh_git(app)
+		tui_rerender(app)
+	}
+
+	_ = run_agent_turn(app.sess, api_key, app.cfg^, user_input, true, Turn_Hooks{
+		userdata         = app,
+		on_delta         = tui_delta_cb,
+		on_status        = tui_status_cb,
+		on_clear_stream  = tui_clear_stream_cb,
+		on_log           = tui_log_cb,
+		on_assistant_msg = tui_assistant_cb,
+		on_tool_start    = tui_tool_start_cb,
+		on_tool_end      = tui_tool_end_cb,
+		drain_steer      = tui_drain_steer_cb,
+	})
+}
+
+extract_tool_label :: proc(tc: Tool_Call) -> string {
+	if tc.name == "codemode" {
+		if parsed, err := json.parse(transmute([]byte)tc.arguments, .JSON, false, context.temp_allocator); err == .None {
+			if obj, ok := parsed.(json.Object); ok {
+				if c, ok_c := json_str(obj, "code"); ok_c {
+					lines := strings.split_lines(strings.trim_space(c), context.temp_allocator)
+					first := len(lines) > 0 ? strings.trim_space(lines[0]) : ""
+					if len(first) > 48 do first = fmt.tprintf("%s…", first[:48])
+					return fmt.tprintf("%s (%dL)", first, len(lines))
+				}
+			}
+		}
+		return "script"
+	}
+
+	if parsed, err := json.parse(transmute([]byte)tc.arguments, .JSON, false, context.temp_allocator); err == .None {
+		if obj, ok := parsed.(json.Object); ok {
+			if c, ok_c := json_str(obj, "command"); ok_c {
+				one := strings.trim_space(c)
+				if nl := strings.index_byte(one, '\n'); nl >= 0 do one = fmt.tprintf("%s…", one[:nl])
+				if len(one) > 56 do one = fmt.tprintf("%s…", one[:56])
+				return one
+			}
+		}
+	}
+	return tc.arguments
+}
+
+format_expanded_tool :: proc(rec: Tool_Record, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	fmt.sbprintf(&b, "%s╭─ #%d %s: %s ─%s\n", C_DIM, rec.id, rec.name, rec.label, C_RESET)
+	for line in strings.split_lines(strings.trim_space(rec.output), context.temp_allocator) {
+		fmt.sbprintf(&b, "%s│%s %s\n", C_DIM, C_RESET, line)
+	}
+	fmt.sbprintf(&b, "%s╰────────────────────%s", C_DIM, C_RESET)
+	return strings.to_string(b)
+}
+
+run_tui :: proc(
+	sess: ^Session,
+	api_key: string,
+	cfg: ^Config,
+	skills: []Skill,
+	sec_src: Secret_Source,
+) {
+	raw_st := term_enable_raw()
+	defer term_disable_raw(&raw_st)
+
+	iq := new(Input_Queue)
+	iq.pending = make([dynamic]string, 0, 8)
+	iq.steer   = make([dynamic]string, 0, 4)
+
+	app := new(Tui_App)
+	renderer_init(&app.renderer)
+	app.sess          = sess
+	app.cfg           = cfg
+	app.skills        = skills
+	app.sec_src       = sec_src
+	app.iq            = iq
+	app.tool_log      = make([dynamic]Tool_Record, 0, 32)
+	app.ed_sel_anchor = -1
+	app.live_thinking = strings.builder_make()
+	app.live_content  = strings.builder_make()
+
+	tui_refresh_git(app)
+	tui_rerender(app)
+
+	if app.renderer.is_tty {
+		_ = thread.create_and_start_with_poly_data(app, raw_stdin_reader_proc, self_cleanup = true)
+	} else {
+		_ = thread.create_and_start_with_poly_data(app, piped_stdin_reader_proc, self_cleanup = true)
+	}
+
+	for {
+		free_all(context.temp_allocator)
+
+		line, from_queue, ok := iq_pop_next(iq)
+		if !ok {
+			save_session(sess, cfg^)
+			renderer_finish(&app.renderer, fmt.tprintf("%sSaved session %s. Bye!%s", C_DIM, sess.id, C_RESET))
+			return
+		}
+		defer delete(line)
+
+		if from_queue {
+			renderer_commit(&app.renderer, fmt.tprintf("\n%s[dequeued]%s %s>%s %s", C_YELLOW, C_RESET, C_GREEN, C_RESET, line))
+		} else {
+			renderer_commit(&app.renderer, fmt.tprintf("\n%s%s>%s %s", C_BOLD, C_GREEN, C_RESET, line))
+		}
+
+		if strings.has_prefix(line, "!") {
+			shell_cmd := strings.trim_space(line[1:])
+			if len(shell_cmd) > 0 do run_user_shell_cmd(app, shell_cmd)
+			tui_rerender(app)
+			continue
+		}
+
+		if strings.has_prefix(line, "/") {
+			if handle_slash_command(line, app, api_key) do return
+			tui_rerender(app)
+			continue
+		}
+
+		tui_run_turn(app, api_key, line)
+	}
+}

@@ -1,0 +1,19 @@
+# Built binaries & artifacts
+/melz
+*.o
+*.a
+*.so
+
+# Never commit plaintext API keys or env files
+deepseek_key
+*.key
+.env
+.env.*
+
+# Runtime state
+.melz/sessions/
+.melz/subagents/
+.melz/logs/
+.melz/history
+.melz/codemode_state.json
+.melz/.codemode_run.js

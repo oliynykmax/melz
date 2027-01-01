@@ -1,0 +1,162 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+
+Skill :: struct {
+	name:        string,
+	description: string,
+	path:        string,
+}
+
+Project_Doc :: struct {
+	path:    string,
+	content: string,
+}
+
+// discover_skills scans global (~/.config/melz/skills) and project (cfg.skills_dir) for */SKILL.md.
+discover_skills :: proc(cfg: Config, allocator := context.allocator) -> []Skill {
+	skills := make([dynamic]Skill, 0, allocator)
+
+	if home_cfg, err := os.user_config_dir(context.temp_allocator); err == nil {
+		global_dir, _ := filepath.join({home_cfg, "melz", "skills"}, context.temp_allocator)
+		scan_skills_dir(global_dir, &skills, allocator)
+	}
+
+	if len(cfg.skills_dir) > 0 {
+		scan_skills_dir(cfg.skills_dir, &skills, allocator)
+	}
+
+	return skills[:]
+}
+
+// discover_project_instructions walks up from CWD (stopping at git root or $HOME)
+// looking for AGENTS.md, CLAUDE.md, and .melz/instructions.md.
+discover_project_instructions :: proc(allocator := context.allocator) -> []Project_Doc {
+	docs := make([dynamic]Project_Doc, 0, allocator)
+	cwd, err := os.get_working_directory(context.temp_allocator)
+	if err != nil || len(cwd) == 0 {
+		return nil
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+
+	candidates := [?]string{"AGENTS.md", "CLAUDE.md", ".melz/instructions.md"}
+
+	dir := cwd
+	for _ in 0 ..< 12 {
+		for name in candidates {
+			full, _ := filepath.join({dir, name}, context.temp_allocator)
+			if data, rerr := os.read_entire_file(full, context.temp_allocator); rerr == nil && len(data) > 0 {
+				content := strings.trim_space(string(data))
+				if len(content) > 12_000 {
+					content = fmt.tprintf("%s\n... [truncated]", content[:12_000])
+				}
+				append(&docs, Project_Doc{
+					path    = strings.clone(full, allocator),
+					content = strings.clone(content, allocator),
+				})
+			}
+		}
+
+		// Stop at git root or $HOME
+		git_marker, _ := filepath.join({dir, ".git"}, context.temp_allocator)
+		if os.exists(git_marker) || dir == home {
+			break
+		}
+		parent := filepath.dir(dir)
+		if parent == dir || len(parent) == 0 {
+			break
+		}
+		dir = parent
+	}
+
+	return docs[:]
+}
+
+@(private = "file")
+scan_skills_dir :: proc(dir: string, out: ^[dynamic]Skill, allocator := context.allocator) {
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil {
+		return
+	}
+
+	for entry in entries {
+		if entry.type != .Directory do continue
+		skill_file, _ := filepath.join({dir, entry.name, "SKILL.md"}, context.temp_allocator)
+		data, rerr := os.read_entire_file(skill_file, context.temp_allocator)
+		if rerr != nil do continue
+
+		name, desc := parse_skill_frontmatter(string(data), entry.name)
+		replaced := false
+		for &existing in out {
+			if existing.name == name {
+				existing.description = strings.clone(desc, allocator)
+				existing.path = strings.clone(skill_file, allocator)
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			append(out, Skill{
+				name        = strings.clone(name, allocator),
+				description = strings.clone(desc, allocator),
+				path        = strings.clone(skill_file, allocator),
+			})
+		}
+	}
+}
+
+@(private = "file")
+parse_skill_frontmatter :: proc(text: string, fallback_name: string) -> (name: string, desc: string) {
+	name = fallback_name
+	desc = ""
+
+	lines := strings.split_lines(text, context.temp_allocator)
+	if len(lines) < 3 || strings.trim_space(lines[0]) != "---" {
+		return
+	}
+
+	for i := 1; i < len(lines); i += 1 {
+		line := strings.trim_space(lines[i])
+		if line == "---" do break
+		if strings.has_prefix(line, "name:") {
+			v := strings.trim_space(line[len("name:"):])
+			if len(v) > 0 do name = v
+		} else if strings.has_prefix(line, "description:") {
+			v := strings.trim_space(line[len("description:"):])
+			if len(v) > 0 do desc = v
+		}
+	}
+	return
+}
+
+// build_system_prompt combines cfg.system_prompt, discovered project instructions (AGENTS.md / CLAUDE.md),
+// and the discovered skills catalog.
+build_system_prompt :: proc(cfg: Config, skills: []Skill, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, cfg.system_prompt)
+
+	docs := discover_project_instructions(context.temp_allocator)
+	if len(docs) > 0 {
+		strings.write_string(&b, "\n\n## Project Instructions\n")
+		for doc in docs {
+			fmt.sbprintf(&b, "\n### From `%s`\n%s\n", doc.path, doc.content)
+		}
+	}
+
+	if len(skills) > 0 {
+		strings.write_string(&b, "\n\n## Available Skills\n")
+		strings.write_string(&b, "When a skill applies to the user's request, read its SKILL.md via `bash` before proceeding:\n")
+		for s in skills {
+			if len(s.description) > 0 {
+				fmt.sbprintf(&b, "- **%s** (`%s`): %s\n", s.name, s.path, s.description)
+			} else {
+				fmt.sbprintf(&b, "- **%s** (`%s`)\n", s.name, s.path)
+			}
+		}
+	}
+
+	return strings.to_string(b)
+}
