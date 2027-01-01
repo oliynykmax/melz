@@ -74,7 +74,7 @@ run_agent_turn :: proc(
 
 		if hooks.on_clear_stream != nil do hooks.on_clear_stream(hooks.userdata)
 		if hooks.on_status != nil {
-			hooks.on_status(fmt.tprintf("streaming %s… (type to queue · >msg to steer · Ctrl+C cancel)", sess.model), hooks.userdata)
+			hooks.on_status(fmt.tprintf("%s…", sess.model), hooks.userdata)
 		}
 
 		res := call_deepseek_stream(
@@ -88,9 +88,8 @@ run_agent_turn :: proc(
 			hooks.userdata,
 		)
 
-		if hooks.on_clear_stream != nil do hooks.on_clear_stream(hooks.userdata)
-
 		if res.cancelled {
+			if hooks.on_clear_stream != nil do hooks.on_clear_stream(hooks.userdata)
 			if hooks.on_log != nil {
 				hooks.on_log(fmt.tprintf("%s[cancelled]%s Turn interrupted.", C_YELLOW, C_RESET), hooks.userdata)
 			}
@@ -98,6 +97,7 @@ run_agent_turn :: proc(
 		}
 
 		if len(res.err) > 0 {
+			if hooks.on_clear_stream != nil do hooks.on_clear_stream(hooks.userdata)
 			if hooks.on_log != nil {
 				hooks.on_log(fmt.tprintf("%s[error]%s %s", C_RED, C_RESET, res.err), hooks.userdata)
 			}
@@ -116,6 +116,7 @@ run_agent_turn :: proc(
 		if hooks.on_assistant_msg != nil {
 			hooks.on_assistant_msg(res.message, hooks.userdata)
 		}
+		if hooks.on_clear_stream != nil do hooks.on_clear_stream(hooks.userdata)
 
 		if len(res.message.tool_calls) > 0 {
 			if is_turn_cancelled() {

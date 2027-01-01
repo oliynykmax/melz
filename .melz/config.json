@@ -3,7 +3,7 @@
   "effort": "medium",
   "max_context_tokens": 200000,
   "compact_threshold_pct": 80,
-  "show_thinking": true,
+  "show_thinking": false,
   "max_tool_steps": 25,
   "sessions_dir": ".melz/sessions",
   "skills_dir": ".melz/skills",

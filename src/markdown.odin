@@ -8,96 +8,92 @@ C_UNDER    :: "\x1b[4m"
 C_NO_BOLD  :: "\x1b[22m"
 C_NO_ITAL  :: "\x1b[23m"
 C_CODE_BG  :: "\x1b[38;5;117m"
+C_BORDER   :: "\x1b[38;5;240m"
+
+// render_markdown_line renders a single line of Markdown, updating `in_code_block` state across calls.
+// Shared by both full-document `render_markdown` and progressive live streaming.
+render_markdown_line :: proc(b: ^strings.Builder, line: string, in_code_block: ^bool) {
+	trimmed := strings.trim_space(line)
+
+	// Fenced code blocks
+	if strings.has_prefix(trimmed, "```") {
+		if !in_code_block^ {
+			in_code_block^ = true
+			lang := strings.trim_space(trimmed[3:])
+			if len(lang) > 0 {
+				fmt.sbprintf(b, "%s╭─ %s ─%s", C_DIM, lang, C_RESET)
+			} else {
+				fmt.sbprintf(b, "%s╭───────%s", C_DIM, C_RESET)
+			}
+		} else {
+			in_code_block^ = false
+			fmt.sbprintf(b, "%s╰───────%s", C_DIM, C_RESET)
+		}
+		return
+	}
+
+	if in_code_block^ {
+		fmt.sbprintf(b, "%s│%s %s%s%s", C_DIM, C_RESET, C_CODE_BG, line, C_RESET)
+		return
+	}
+
+	if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+		fmt.sbprintf(b, "%s────────────────────────────────────────%s", C_DIM, C_RESET)
+		return
+	}
+
+	if strings.has_prefix(trimmed, "### ") {
+		strings.write_string(b, C_BOLD)
+		strings.write_string(b, C_CYAN)
+		write_inline_md(b, trimmed[4:])
+		strings.write_string(b, C_RESET)
+		return
+	}
+	if strings.has_prefix(trimmed, "## ") {
+		strings.write_string(b, C_BOLD)
+		strings.write_string(b, C_CYAN)
+		write_inline_md(b, trimmed[3:])
+		strings.write_string(b, C_RESET)
+		return
+	}
+	if strings.has_prefix(trimmed, "# ") {
+		strings.write_string(b, C_BOLD)
+		strings.write_string(b, C_UNDER)
+		write_inline_md(b, trimmed[2:])
+		strings.write_string(b, C_RESET)
+		return
+	}
+
+	if strings.has_prefix(trimmed, "> ") {
+		fmt.sbprintf(b, "%s│ %s", C_DIM, C_ITALIC)
+		write_inline_md(b, trimmed[2:])
+		strings.write_string(b, C_RESET)
+		return
+	}
+
+	indent_len := 0
+	for indent_len < len(line) && (line[indent_len] == ' ' || line[indent_len] == '\t') {
+		indent_len += 1
+	}
+	rest := line[indent_len:]
+	if strings.has_prefix(rest, "- ") || strings.has_prefix(rest, "* ") {
+		strings.write_string(b, line[:indent_len])
+		fmt.sbprintf(b, "%s•%s ", C_DIM, C_RESET)
+		write_inline_md(b, rest[2:])
+		return
+	}
+
+	write_inline_md(b, line)
+}
 
 // render_markdown converts common Markdown syntax to clean ANSI-styled terminal output.
 render_markdown :: proc(md: string, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	lines := strings.split_lines(strings.trim_space(md), context.temp_allocator)
-
 	in_code_block := false
 
 	for line in lines {
-		trimmed := strings.trim_space(line)
-
-		// Fenced code blocks
-		if strings.has_prefix(trimmed, "```") {
-			if !in_code_block {
-				in_code_block = true
-				lang := strings.trim_space(trimmed[3:])
-				if len(lang) > 0 {
-					fmt.sbprintf(&b, "%s╭─ %s ─%s\n", C_DIM, lang, C_RESET)
-				} else {
-					fmt.sbprintf(&b, "%s╭───────%s\n", C_DIM, C_RESET)
-				}
-			} else {
-				in_code_block = false
-				fmt.sbprintf(&b, "%s╰───────%s\n", C_DIM, C_RESET)
-			}
-			continue
-		}
-
-		if in_code_block {
-			fmt.sbprintf(&b, "%s│%s %s%s%s\n", C_DIM, C_RESET, C_CODE_BG, line, C_RESET)
-			continue
-		}
-
-		// Horizontal rule
-		if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-			fmt.sbprintf(&b, "%s────────────────────────────────────────%s\n", C_DIM, C_RESET)
-			continue
-		}
-
-		// Headings (# / ## / ###)
-		if strings.has_prefix(trimmed, "### ") {
-			strings.write_string(&b, C_BOLD)
-			strings.write_string(&b, C_CYAN)
-			write_inline_md(&b, trimmed[4:])
-			strings.write_string(&b, C_RESET)
-			strings.write_byte(&b, '\n')
-			continue
-		}
-		if strings.has_prefix(trimmed, "## ") {
-			strings.write_string(&b, C_BOLD)
-			strings.write_string(&b, C_CYAN)
-			write_inline_md(&b, trimmed[3:])
-			strings.write_string(&b, C_RESET)
-			strings.write_byte(&b, '\n')
-			continue
-		}
-		if strings.has_prefix(trimmed, "# ") {
-			strings.write_string(&b, C_BOLD)
-			strings.write_string(&b, C_UNDER)
-			write_inline_md(&b, trimmed[2:])
-			strings.write_string(&b, C_RESET)
-			strings.write_byte(&b, '\n')
-			continue
-		}
-
-		// Blockquote
-		if strings.has_prefix(trimmed, "> ") {
-			fmt.sbprintf(&b, "%s│ %s", C_DIM, C_ITALIC)
-			write_inline_md(&b, trimmed[2:])
-			strings.write_string(&b, C_RESET)
-			strings.write_byte(&b, '\n')
-			continue
-		}
-
-		// Unordered list items (- / * ) preserving leading indentation
-		indent_len := 0
-		for indent_len < len(line) && (line[indent_len] == ' ' || line[indent_len] == '\t') {
-			indent_len += 1
-		}
-		rest := line[indent_len:]
-		if strings.has_prefix(rest, "- ") || strings.has_prefix(rest, "* ") {
-			strings.write_string(&b, line[:indent_len])
-			fmt.sbprintf(&b, "%s•%s ", C_CYAN, C_RESET)
-			write_inline_md(&b, rest[2:])
-			strings.write_byte(&b, '\n')
-			continue
-		}
-
-		// Normal paragraph line
-		write_inline_md(&b, line)
+		render_markdown_line(&b, line, &in_code_block)
 		strings.write_byte(&b, '\n')
 	}
 

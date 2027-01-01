@@ -54,6 +54,8 @@ Tui_App :: struct {
 	git_summary:     string, // cached; never spawns git inside tui_rerender!
 	live_thinking:    strings.Builder,
 	live_content:     strings.Builder,
+	stream_in_code:   bool,
+	stream_committed: bool,
 	spinner_tick:     int,
 	busy_started_at:  time.Time,
 	last_stream_draw: time.Time,
@@ -140,7 +142,6 @@ tui_rerender :: proc(app: ^Tui_App) {
 	ctrl_c_armed := app.ctrl_c_armed
 	status_text := strings.clone(app.status_text, context.temp_allocator)
 	git_s := strings.clone(app.git_summary, context.temp_allocator)
-	think_s := strings.clone(strings.to_string(app.live_thinking), context.temp_allocator)
 	content_s := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
 	spin_idx := app.spinner_tick % len(SPINNER_FRAMES)
 	elapsed_secs := 0
@@ -149,35 +150,27 @@ tui_rerender :: proc(app: ^Tui_App) {
 	}
 	sync.mutex_unlock(&app.ui_mu)
 
-	// 1. Live activity / streaming preview (compact, width-clamped)
+	// 1. Live activity (calm single-line partial stream + quiet spinner — completed lines already committed)
 	if busy {
-		append(&lines, "")
-		if len(think_s) > 0 && app.cfg.show_thinking {
-			t_lines := strings.split_lines(strings.trim_space(think_s), context.temp_allocator)
-			start := len(t_lines) > 2 ? len(t_lines) - 2 : 0
-			for i := start; i < len(t_lines); i += 1 {
-				append(&lines, fmt.tprintf("%s  │ %s%s", C_DIM, clamp_plain(t_lines[i], w - 6), C_RESET))
-			}
-		}
 		if len(content_s) > 0 {
-			c_lines := strings.split_lines(strings.trim_right(content_s, "\n"), context.temp_allocator)
-			start := len(c_lines) > 4 ? len(c_lines) - 4 : 0
-			for i := start; i < len(c_lines); i += 1 {
-				append(&lines, fmt.tprintf("  %s", clamp_plain(c_lines[i], w - 4)))
-			}
+			// Render the current in-progress partial line with live Markdown!
+			pb := strings.builder_make(context.temp_allocator)
+			tmp_code := app.stream_in_code
+			render_markdown_line(&pb, content_s, &tmp_code)
+			append(&lines, strings.to_string(pb))
 		}
 		if len(status_text) > 0 {
 			with_time := elapsed_secs > 0 ? fmt.tprintf("%s · %ds", status_text, elapsed_secs) : status_text
-			append(&lines, fmt.tprintf("  %s%s %s%s", C_DIM, SPINNER_FRAMES[spin_idx], clamp_plain(with_time, w - 6), C_RESET))
+			append(&lines, fmt.tprintf("%s%s %s%s", C_DIM, SPINNER_FRAMES[spin_idx], clamp_plain(with_time, w - 4), C_RESET))
 		}
 	}
 
 	// Breathing room above prompt box
 	append(&lines, "")
 
-	// 2. Prompt outline box (yellow in `!` shell mode, cyan normally)
+	// 2. Prompt outline box (subtle gray normally, yellow in `!` shell mode)
 	is_shell_mode := strings.has_prefix(ed_text, "!")
-	box_color := is_shell_mode ? C_YELLOW : C_CYAN
+	box_color := is_shell_mode ? C_YELLOW : C_BORDER
 
 	top_b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&top_b, "%s╭", box_color)
@@ -307,18 +300,15 @@ tui_rerender :: proc(app: ^Tui_App) {
 		status_color = C_YELLOW
 		strings.write_string(&status_b, "shell mode · runs directly in bash")
 	} else {
-		fmt.sbprintf(&status_b, "%s (%s)  ·  ctx %d%%", app.sess.model, app.sess.effort, pct)
-		if app.sess.usage.total_tokens > 0 {
-			fmt.sbprintf(&status_b, "  ·  %s tok", fmt_k(app.sess.usage.total_tokens))
-		}
+		fmt.sbprintf(&status_b, "%s · ctx %d%%", app.sess.model, pct)
 		if len(git_s) > 0 {
-			fmt.sbprintf(&status_b, "  ·  %s", git_s)
+			fmt.sbprintf(&status_b, " · %s", git_s)
 		}
 		if pending_n > 0 {
-			fmt.sbprintf(&status_b, "  ·  queued %d", pending_n)
+			fmt.sbprintf(&status_b, " · queued %d", pending_n)
 		}
 		if steer_n > 0 {
-			fmt.sbprintf(&status_b, "  ·  steer %d", steer_n)
+			fmt.sbprintf(&status_b, " · steer %d", steer_n)
 		}
 		if pct >= 80 {
 			status_color = C_RED
@@ -346,6 +336,8 @@ app_clear_stream :: proc(app: ^Tui_App) {
 	sync.mutex_lock(&app.ui_mu)
 	strings.builder_reset(&app.live_thinking)
 	strings.builder_reset(&app.live_content)
+	app.stream_in_code = false
+	app.stream_committed = false
 	delete(app.status_text)
 	app.status_text = ""
 	sync.mutex_unlock(&app.ui_mu)
@@ -376,21 +368,46 @@ tui_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
 
 	now := time.now()
 	should_draw := false
+	completed_lines := make([dynamic]string, 0, 4, context.temp_allocator)
 
 	sync.mutex_lock(&app.ui_mu)
 	switch kind {
 	case .Reasoning:
 		strings.write_string(&app.live_thinking, text)
+		if app.status_text != "thinking…" {
+			delete(app.status_text)
+			app.status_text = strings.clone("thinking…")
+		}
 	case .Content:
-		strings.write_string(&app.live_content, text)
+		if app.status_text != "writing…" {
+			delete(app.status_text)
+			app.status_text = strings.clone("writing…")
+		}
+		// Progressive live Markdown: commit each completed line immediately on '\n'
+		for i := 0; i < len(text); i += 1 {
+			ch := text[i]
+			if ch == '\n' {
+				raw_line := strings.to_string(app.live_content)
+				rb := strings.builder_make(context.temp_allocator)
+				render_markdown_line(&rb, raw_line, &app.stream_in_code)
+				append(&completed_lines, strings.to_string(rb))
+				strings.builder_reset(&app.live_content)
+				app.stream_committed = true
+			} else if ch != '\r' {
+				strings.write_byte(&app.live_content, ch)
+			}
+		}
 	}
-	if time.duration_milliseconds(time.diff(app.last_stream_draw, now)) >= 33 {
+	if len(completed_lines) > 0 || time.duration_milliseconds(time.diff(app.last_stream_draw, now)) >= 33 {
 		app.last_stream_draw = now
 		app.spinner_tick += 1
 		should_draw = true
 	}
 	sync.mutex_unlock(&app.ui_mu)
 
+	for cl in completed_lines {
+		renderer_commit(&app.renderer, cl)
+	}
 	if should_draw {
 		tui_rerender(app)
 	}
@@ -408,10 +425,31 @@ tui_assistant_cb :: proc(msg: Message, ud: rawptr) {
 		}
 		renderer_commit(&app.renderer, strings.trim_right(strings.to_string(tb), "\n"))
 	}
+
 	if len(msg.content) > 0 {
 		app.last_assistant = msg.content
+	}
+
+	// Flush any remaining partial line from progressive streaming (or commit full if non-streamed)
+	sync.mutex_lock(&app.ui_mu)
+	tail := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
+	was_streamed := app.stream_committed
+	in_code := app.stream_in_code
+	strings.builder_reset(&app.live_content)
+	app.stream_in_code = false
+	app.stream_committed = false
+	sync.mutex_unlock(&app.ui_mu)
+
+	if len(tail) > 0 {
+		rb := strings.builder_make(context.temp_allocator)
+		render_markdown_line(&rb, tail, &in_code)
+		renderer_commit(&app.renderer, strings.to_string(rb))
+	} else if !was_streamed && len(msg.content) > 0 {
 		rendered := render_markdown(msg.content, context.temp_allocator)
-		renderer_commit(&app.renderer, fmt.tprintf("\n%s", strings.trim_right(rendered, "\n")))
+		renderer_commit(&app.renderer, strings.trim_right(rendered, "\n"))
+	}
+	if in_code {
+		renderer_commit(&app.renderer, fmt.tprintf("%s╰───────%s", C_DIM, C_RESET))
 	}
 }
 
