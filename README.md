@@ -5,7 +5,7 @@ A fast, minimal, native AI coding harness written in [Odin](https://odin-lang.or
 ## Design
 
 - **Two tools, zero schema bloat**: direct `bash` execution (no permission prompts, 120s timeout, 1 MiB cap, head+tail truncation with `.melz/logs/` spill) and Node.js **`codemode`** (`pi-codemode-mcp` style async scripting with `mcp.*`, `subagent.*`, `sh()`, and persistent `state`).
-- **Env-var-free secrets**: loads the API key in memory from the Linux kernel keyring (`keyctl`), `fnox`, or a `0600` key file, wiping buffers on exit so child processes never inherit credentials.
+- **No env vars, no plaintext key files**: loads the API key strictly from the Linux kernel keyring (`keyctl`) or `fnox` (piped directly into memory, wiping buffers on exit so child processes never inherit credentials).
 - **Inline differential TUI**: flicker-free synchronized output (`?2026h/?2026l`), full-width prompt box, live slash autocomplete, `!` shell mode, queuing & mid-turn steering, ANSI Markdown rendering, collapsed tool output, and native terminal scrollback/selection.
 - **Project-aware**: auto-discovers `AGENTS.md`, `CLAUDE.md`, `.melz/instructions.md`, and `*/SKILL.md` skills; shows git branch/diff in the status line and supports `/undo`.
 
@@ -24,17 +24,15 @@ odin run build.odin -file -- test      # run unit tests (odin test src)
 odin run build.odin -file -- debug     # debug build
 ```
 
-## API Key Setup (No Env Vars)
+## API Key Setup (No Env Vars, No Plaintext Files)
 
-`melz` checks secret sources in order:
+`melz` checks secure secret backends in order:
 
 1. **Linux kernel keyring (`keyctl`)** *(recommended)*:
    ```bash
-   keyctl session - bash -c 'keyctl link @u @s && KID=$(tr -d "\n" < deepseek_key | keyctl padd user melz_deepseek_key @u) && keyctl setperm "$KID" 0x3f3f0000'
+   keyctl session - bash -c 'keyctl link @u @s && read -rs KEY && KID=$(printf "%s" "$KEY" | keyctl padd user melz_deepseek_key @u) && keyctl setperm "$KID" 0x3f3f0000'
    ```
 2. **`fnox`**: `fnox set DEEPSEEK_API_KEY` (read via `fnox get` pipe)
-3. **Config file**: `~/.config/melz/deepseek.key` (`chmod 600`)
-4. **Local fallback**: `./deepseek_key`
 
 ## Usage
 
@@ -43,13 +41,18 @@ melz                          # start interactive TUI
 melz init                     # scaffold .melz/config.json, skills/, sessions/
 melz sessions                 # list saved sessions (newest first)
 melz resume [id-or-prefix]    # resume latest or matching session (or `melz -c`)
-melz -p "Summarize git log"   # headless single-shot (CI exit codes; add --json for JSON)
+melz usage [--json] [id]      # show API token usage & estimated USD spend
+melz doctor                   # run environment, key, skills, and MCP diagnostics
+melz status [--json]          # show active configuration and runtime status
+melz acp                      # start Agent Client Protocol (ACP) stdio server
+melz -p "Summarize git log"   # headless single-shot (also reads piped stdin; --json)
 melz mcp <list|tools|call>    # query configured stdio MCP servers
 melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
 ```
 
 ### Interactive Shortcuts & Commands
 
+- **`Shift+Tab`** — cycle reasoning effort (`none → low → medium → high`)
 - **`/`** — live slash-command autocomplete (`↑`/`↓` select, `Tab` complete)
 - **`!<cmd>`** — shell mode (yellow box, executes directly in `bash`, zero API tokens)
 - **While busy**: type normally to **queue** for next turn; prefix with **`><msg>`** or `/steer <msg>` to **steer** mid-turn; **`Ctrl+C`** cancels the active turn
@@ -64,8 +67,8 @@ melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
   "effort": "medium",
   "max_context_tokens": 200000,
   "compact_threshold_pct": 80,
-  "show_thinking": true,
-  "max_tool_steps": 25,
+  "show_thinking": false,
+  "clear_on_start": true,
   "mcp_servers": {
     "example": { "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."] }
   }
