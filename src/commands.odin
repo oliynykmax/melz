@@ -93,15 +93,15 @@ format_usage :: proc(sess: ^Session, cfg: Config) -> string {
 		fmt.sbprintf(&b, "  %s(all-time across %d sessions: %s)%s", C_DIM, all.sessions, format_usd(all.cost_usd), C_RESET)
 	}
 	strings.write_byte(&b, '\n')
-	fmt.sbprintf(&b, "  Context window:     %d / %d tokens (%d%%, auto-compact at %d%%)\n",
-		sess.usage.last_prompt_tokens, cfg.max_context_tokens, pct, cfg.compact_threshold_pct)
-	fmt.sbprintf(&b, "  Total prompt:       %d tokens", sess.usage.total_prompt_tokens)
+	fmt.sbprintf(&b, "  Context window:     %s / %s tokens (%d%%, auto-compact at %d%%)\n",
+		fmt_commas(sess.usage.last_prompt_tokens), fmt_commas(cfg.max_context_tokens), pct, cfg.compact_threshold_pct)
+	fmt.sbprintf(&b, "  Total prompt:       %s tokens", fmt_commas(sess.usage.total_prompt_tokens))
 	if sess.usage.total_cache_hit_tokens > 0 || sess.usage.total_cache_miss_tokens > 0 {
-		fmt.sbprintf(&b, "  %s(%d cache hit · %d miss)%s", C_DIM, sess.usage.total_cache_hit_tokens, sess.usage.total_cache_miss_tokens, C_RESET)
+		fmt.sbprintf(&b, "  %s(%s cache hit · %s miss)%s", C_DIM, fmt_commas(sess.usage.total_cache_hit_tokens), fmt_commas(sess.usage.total_cache_miss_tokens), C_RESET)
 	}
 	strings.write_byte(&b, '\n')
-	fmt.sbprintf(&b, "  Total completion:   %d tokens\n", sess.usage.total_completion_tokens)
-	fmt.sbprintf(&b, "  Total combined:     %d tokens\n", sess.usage.total_tokens)
+	fmt.sbprintf(&b, "  Total completion:   %s tokens\n", fmt_commas(sess.usage.total_completion_tokens))
+	fmt.sbprintf(&b, "  Total combined:     %s tokens\n", fmt_commas(sess.usage.total_tokens))
 	fmt.sbprintf(&b, "  API calls:          %d\n", sess.usage.api_calls)
 	fmt.sbprintf(&b, "  Tool calls:         %d\n", sess.usage.tool_calls)
 	fmt.sbprintf(&b, "  Compactions:        %d\n", sess.usage.compactions)

@@ -196,4 +196,10 @@ test_pricing_and_format_usd :: proc(t: ^testing.T) {
 	testing.expect_value(t, format_usd(0.0014), "$0.0014")
 	testing.expect_value(t, format_usd(0.125), "$0.125")
 	testing.expect_value(t, format_usd(2.5), "$2.50")
+
+	testing.expect_value(t, fmt_commas(0), "0")
+	testing.expect_value(t, fmt_commas(999), "999")
+	testing.expect_value(t, fmt_commas(1_000), "1,000")
+	testing.expect_value(t, fmt_commas(9_450_305), "9,450,305")
+	testing.expect_value(t, fmt_date_utc(time.to_unix_seconds(off_peak)), "2027-01-01")
 }
