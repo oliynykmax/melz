@@ -42,7 +42,7 @@ TOOLS_SCHEMA_JSON :: `[
     "type": "function",
     "function": {
       "name": "codemode",
-      "description": "Execute an async JavaScript (Node.js) snippet with pre-injected async helpers (supports Promise.all fan-out): await mcp.list(), await mcp.tools(server), await mcp.call(server, tool, args), await mcp.resources(server), await mcp.readResource(server, uri), await subagent.spawn(name, task), await subagent.send(name, msg), await subagent.list(), await subagent.kill(name), sh(cmd), await shAsync(cmd), and persistent 'state' object. Use console.log() or return a value; only compact output enters context.",
+      "description": "Execute an async JavaScript snippet inside an embedded QuickJS sandbox (no direct FS/network; 64 MiB RAM cap) with pre-injected helpers: await mcp.list(), await mcp.tools(server), await mcp.call(server, tool, args), await mcp.resources(server), await mcp.readResource(server, uri), await subagent.spawn(name, task), await subagent.send(name, msg), await subagent.list(), await subagent.kill(name), sh(cmd), await shAsync(cmd), and persistent 'state' object. Use console.log() or return a value; only compact output enters context.",
       "parameters": {
         "type": "object",
         "properties": {

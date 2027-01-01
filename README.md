@@ -4,16 +4,15 @@ A fast, minimal, native AI coding harness written in [Odin](https://odin-lang.or
 
 ## Design
 
-- **Two tools, zero schema bloat**: direct `bash` execution (no permission prompts, 120s timeout, 1 MiB cap, head+tail truncation with `~/.config/melz/logs/` spill) and Node.js **`codemode`** (`pi-codemode-mcp` style async scripting with `mcp.*`, `subagent.*`, `sh()`, and persistent `state`).
+- **Two tools, zero schema bloat**: direct `bash` execution (no permission prompts, 120s timeout, 1 MiB cap, head+tail truncation with `~/.config/melz/logs/` spill) and embedded **QuickJS-NG `codemode`** (`pi-codemode` style sandboxed JS with `mcp.*`, `subagent.*`, `sh()`, and persistent `state` — zero Node.js dependency).
 - **No env vars, no plaintext key files**: loads the API key strictly from the Linux kernel keyring (`keyctl`) or `fnox` (piped directly into memory, wiping buffers on exit so child processes never inherit credentials).
 - **Inline differential TUI**: flicker-free synchronized output (`?2026h/?2026l`), full-width prompt box, live slash autocomplete, `!` shell mode, queuing & mid-turn steering, ANSI Markdown rendering, collapsed tool output, and native terminal scrollback/selection.
 - **Project-aware**: auto-discovers `AGENTS.md`, `CLAUDE.md`, and `*/SKILL.md` skills; shows git branch/diff in the status line and supports `/undo`.
 
 ## Requirements
 
-- Odin (`dev-2026-12` or newer) + `clang` + `libcurl`
-- Node.js (for `codemode`)
-- `keyctl` (optional, recommended for Linux kernel keyring storage)
+- Odin (`dev-2026-12` or newer) + `clang` + `libcurl` + `quickjs-ng`
+- `keyctl` (recommended for Linux kernel keyring storage)
 
 ## Build & Install
 
@@ -82,7 +81,7 @@ melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
 | `src/api.odin` | DeepSeek SSE streaming client, retries with jitter, `write_messages_json` |
 | `src/curl.odin` | `libcurl` FFI, low-speed stall detection, Ctrl+C cancellation |
 | `src/tools.odin` | `bash` (timeout, 1 MiB cap, head+tail truncation + log spill) & `codemode` dispatch |
-| `src/codemode.odin` | Node.js async runtime (`mcp.*`, `subagent.*`, `sh`, `shAsync`, persistent `state`) |
+| `src/codemode.odin` | Embedded QuickJS-NG sandbox via C FFI (`mcp.*`, `subagent.*`, `sh`, persistent `state`) |
 | `src/mcp.odin` | Stdio JSON-RPC 2.0 MCP client |
 | `src/subagent.odin` | Isolated & persistent multi-turn subagents |
 | `src/session.odin` | CSPRNG session IDs, persistence, prefix resume, token accounting, user-role compaction |

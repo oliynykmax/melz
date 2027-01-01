@@ -29,11 +29,12 @@ format_doctor_report :: proc(cfg: Config, allocator := context.temp_allocator) -
 		wipe_secret(&key_tmp, context.temp_allocator)
 		fmt.sbprintf(&b, "  api key:      %sok%s (%s)\n", C_GREEN, C_RESET, secret_source_label(sec.source))
 	} else {
-		fmt.sbprintf(&b, "  api key:      %smissing%s (configure keyctl, fnox, or ~/.config/melz/deepseek.key)\n", C_RED, C_RESET)
+		fmt.sbprintf(&b, "  api key:      %smissing%s (configure keyctl or fnox)\n", C_RED, C_RESET)
 	}
 
-	// 2. Runtime binaries
-	bins := [?]string{"bash", "node", "git", "keyctl"}
+	// 2. Embedded QuickJS + runtime binaries
+	fmt.sbprintf(&b, "  codemode:     %sok%s (embedded QuickJS-NG)\n", C_GREEN, C_RESET)
+	bins := [?]string{"bash", "git", "keyctl"}
 	for bin in bins {
 		if ver, ok := check_bin(bin); ok {
 			fmt.sbprintf(&b, "  %-12s  %sok%s (%s)\n", fmt.tprintf("%s:", bin), C_GREEN, C_RESET, ver)
