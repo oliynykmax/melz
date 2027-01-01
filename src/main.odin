@@ -170,5 +170,5 @@ main :: proc() {
 		return
 	}
 
-	run_tui(&sess, sec.key, &cfg, skills, sec.source)
+	run_tui(&sess, sec.key, &cfg, skills, sec.source, do_resume)
 }

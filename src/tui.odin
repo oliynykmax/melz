@@ -45,12 +45,15 @@ Tui_App :: struct {
 	last_assistant:  string,
 
 	// Live region state (protected by ui_mu)
-	ed_text:          string,
-	ed_cursor:        int,
-	ed_sel_anchor:    int,
-	ed_ac_idx:        int,
-	ctrl_c_armed:     bool,
-	status_text:     string,
+	ed_text:            string,
+	ed_cursor:          int,
+	ed_sel_anchor:      int,
+	ed_ac_idx:          int,
+	ctrl_c_armed:       bool,
+	picker_open:        bool,
+	picker_items:       [dynamic]Session_Summary,
+	picker_idx:         int,
+	status_text:        string,
 	git_summary:     string, // cached; never spawns git inside tui_rerender!
 	live_thinking:      strings.Builder,
 	live_content:       strings.Builder,
@@ -141,6 +144,10 @@ tui_rerender :: proc(app: ^Tui_App) {
 	ed_sel := app.ed_sel_anchor
 	ed_ac_idx := app.ed_ac_idx
 	ctrl_c_armed := app.ctrl_c_armed
+	picker_open := app.picker_open
+	picker_idx := app.picker_idx
+	picker_items := make([]Session_Summary, len(app.picker_items), context.temp_allocator)
+	for item, pi in app.picker_items do picker_items[pi] = item
 	status_text := strings.clone(app.status_text, context.temp_allocator)
 	git_s := strings.clone(app.git_summary, context.temp_allocator)
 	content_s := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
@@ -260,11 +267,40 @@ tui_rerender :: proc(app: ^Tui_App) {
 	fmt.sbprintf(&bot_b, "╯%s", C_RESET)
 	append(&lines, strings.to_string(bot_b))
 
-	// 3. Slash-command autocomplete popup (when typing `/` with no space yet)
+	// 3. Visual session picker OR slash-command autocomplete popup
 	max_cols := w - 3
 	if max_cols < 36 do max_cols = 36
 
-	if ac_matches := match_slash_commands(ed_text, context.temp_allocator); len(ac_matches) > 0 {
+	if picker_open {
+		filtered := filter_picker_sessions(picker_items, ed_text, context.temp_allocator)
+		if len(filtered) == 0 {
+			append(&lines, fmt.tprintf("  %sNo matching sessions (Esc to cancel)%s", C_DIM, C_RESET))
+		} else {
+			sel := clamp(picker_idx, 0, len(filtered) - 1)
+			max_vis := 8
+			win_start := sel >= max_vis ? sel - max_vis + 1 : 0
+			win_end := min(len(filtered), win_start + max_vis)
+
+			for i := win_start; i < win_end; i += 1 {
+				s := filtered[i]
+				cur_mark := s.id == app.sess.id ? "* " : "  "
+				row_plain: string
+				if len(s.title) > 0 {
+					row_plain = fmt.tprintf("%s%-18s (%d msgs · %s tok)  %s", cur_mark, s.id, s.msg_count, fmt_k(s.total_tokens), s.title)
+				} else {
+					row_plain = fmt.tprintf("%s%-18s (%d msgs · %s tok)", cur_mark, s.id, s.msg_count, fmt_k(s.total_tokens))
+				}
+				clamped := clamp_plain(row_plain, max_cols - 4)
+				if i == sel {
+					append(&lines, fmt.tprintf("  %s%s▸ %s%s", C_BOLD, C_CYAN, clamped, C_RESET))
+				} else {
+					append(&lines, fmt.tprintf("    %s%s%s", C_DIM, clamped, C_RESET))
+				}
+			}
+			append(&lines, fmt.tprintf("  %s  (%d/%d · ↑/↓ select · type to filter · Enter resume · Esc cancel)%s",
+				C_DIM, sel + 1, len(filtered), C_RESET))
+		}
+	} else if ac_matches := match_slash_commands(ed_text, context.temp_allocator); len(ac_matches) > 0 {
 		sel := clamp(ed_ac_idx, 0, len(ac_matches) - 1)
 		max_vis := 6
 		win_start := 0
@@ -589,12 +625,126 @@ format_expanded_tool :: proc(rec: Tool_Record, allocator := context.temp_allocat
 	return strings.to_string(b)
 }
 
+filter_picker_sessions :: proc(items: []Session_Summary, query: string, allocator := context.temp_allocator) -> []Session_Summary {
+	q := strings.to_lower(strings.trim_space(query), context.temp_allocator)
+	if len(q) == 0 do return items
+	out := make([dynamic]Session_Summary, 0, len(items), allocator)
+	for s in items {
+		id_l := strings.to_lower(s.id, context.temp_allocator)
+		title_l := strings.to_lower(s.title, context.temp_allocator)
+		if strings.contains(id_l, q) || strings.contains(title_l, q) {
+			append(&out, s)
+		}
+	}
+	return out[:]
+}
+
+tui_open_resume_picker :: proc(app: ^Tui_App) {
+	sums := list_session_summaries(app.cfg^)
+	if len(sums) == 0 {
+		renderer_commit(&app.renderer, "No saved sessions to resume.")
+		return
+	}
+	sync.mutex_lock(&app.ui_mu)
+	for old in app.picker_items {
+		delete(old.id)
+		delete(old.title)
+	}
+	clear(&app.picker_items)
+	for s in sums do append(&app.picker_items, s)
+	app.picker_idx = 0
+	app.picker_open = true
+	sync.mutex_unlock(&app.ui_mu)
+	tui_rerender(app)
+}
+
+tui_close_resume_picker :: proc(app: ^Tui_App) {
+	sync.mutex_lock(&app.ui_mu)
+	app.picker_open = false
+	app.picker_idx = 0
+	sync.mutex_unlock(&app.ui_mu)
+	tui_rerender(app)
+}
+
+// tui_replay_session clears the screen and renders the entire loaded session history into scrollback,
+// rebuilding tool_log so /expand works on resumed sessions too.
+tui_replay_session :: proc(app: ^Tui_App) {
+	if app == nil do return
+	clear(&app.tool_log)
+	app.last_assistant = ""
+
+	renderer_clear_screen(&app.renderer)
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "%s─── Resumed session %s (%d messages · %s tok) ───%s\n",
+		C_DIM, app.sess.id, len(app.sess.messages), fmt_k(app.sess.usage.total_tokens), C_RESET)
+
+	// Map tool_call_id -> tool output for pairing assistant tool calls with their outputs
+	tool_outputs := make(map[string]string, 16, context.temp_allocator)
+	for m in app.sess.messages {
+		if m.role == "tool" && len(m.tool_call_id) > 0 {
+			tool_outputs[m.tool_call_id] = m.content
+		}
+	}
+
+	for m in app.sess.messages {
+		switch m.role {
+		case "system":
+			continue
+		case "user":
+			if strings.has_prefix(m.content, "[Context Handoff") {
+				fmt.sbprintf(&b, "\n%s%s%s\n", C_DIM, strings.trim_right(render_markdown(m.content, context.temp_allocator), "\n"), C_RESET)
+			} else {
+				fmt.sbprintf(&b, "\n%s%s>%s %s\n", C_BOLD, C_GREEN, C_RESET, m.content)
+			}
+		case "assistant":
+			if app.cfg.show_thinking && len(m.reasoning_content) > 0 {
+				for tl in strings.split_lines(strings.trim_space(m.reasoning_content), context.temp_allocator) {
+					fmt.sbprintf(&b, "%s  │ %s%s\n", C_DIM, tl, C_RESET)
+				}
+			}
+			if len(m.content) > 0 {
+				app.last_assistant = m.content
+				rendered := render_markdown(m.content, context.temp_allocator)
+				fmt.sbprintf(&b, "\n%s\n", strings.trim_right(rendered, "\n"))
+			}
+			for tc in m.tool_calls {
+				out := tool_outputs[tc.id]
+				label := extract_tool_label(tc)
+				out_lines := strings.split_lines(strings.trim_space(out), context.temp_allocator)
+				line_count := len(strings.trim_space(out)) == 0 ? 0 : len(out_lines)
+				exit_ok := !strings.has_prefix(out, "exit_code:") || strings.has_prefix(out, "exit_code: 0")
+				id := len(app.tool_log) + 1
+				append(&app.tool_log, Tool_Record{
+					id      = id,
+					name    = strings.clone(tc.name),
+					label   = strings.clone(label),
+					output  = strings.clone(out),
+					lines   = line_count,
+					bytes   = len(out),
+					exit_ok = exit_ok,
+				})
+				icon := exit_ok ? fmt.tprintf("%s▸%s", C_GREEN, C_RESET) : fmt.tprintf("%s▸%s", C_RED, C_RESET)
+				name_col := tc.name == "codemode" ? C_BLUE : C_CYAN
+				fmt.sbprintf(&b, "  %s %s%s%s  %s  %s(%dL · #%d)%s\n",
+					icon, name_col, tc.name, C_RESET, label, C_DIM, line_count, id, C_RESET)
+			}
+		case "tool":
+			continue
+		}
+	}
+
+	renderer_commit(&app.renderer, strings.trim_right(strings.to_string(b), "\n"))
+	tui_rerender(app)
+}
+
 run_tui :: proc(
 	sess: ^Session,
 	api_key: string,
 	cfg: ^Config,
 	skills: []Skill,
 	sec_src: Secret_Source,
+	resumed: bool = false,
 ) {
 	raw_st := term_enable_raw()
 	defer term_disable_raw(&raw_st)
@@ -615,9 +765,13 @@ run_tui :: proc(
 	app.live_thinking      = strings.builder_make()
 	app.live_content       = strings.builder_make()
 	app.stream_table_lines = make([dynamic]string, 0, 8)
+	app.picker_items       = make([dynamic]Session_Summary, 0, 16)
 
 	tui_refresh_git(app)
 	tui_rerender(app)
+	if resumed {
+		tui_replay_session(app)
+	}
 
 	ticker := thread.create_and_start_with_poly_data(app, tui_ticker_proc)
 	defer {

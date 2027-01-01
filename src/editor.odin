@@ -283,7 +283,17 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 
 			if b == 0x1b {
 				if i >= n {
-					editor_clear_sel(&ed)
+					// Bare Esc: close session picker if open, otherwise clear selection
+					sync.mutex_lock(&app.ui_mu)
+					was_picker := app.picker_open
+					sync.mutex_unlock(&app.ui_mu)
+					if was_picker {
+						clear(&ed.buf)
+						ed.cursor = 0
+						tui_close_resume_picker(app)
+					} else {
+						editor_clear_sel(&ed)
+					}
 					continue
 				}
 				next := chunk[i]
@@ -324,31 +334,51 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 						}
 
 						switch term_ch {
-						case 'A': // Up arrow -> autocomplete prev if open, else history prev
+						case 'A': // Up arrow -> picker prev, or autocomplete prev, or history prev
 							editor_clear_sel(&ed)
-							matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
-							if len(matches) > 0 {
-								ed.ac_idx = (ed.ac_idx - 1 + len(matches)) % len(matches)
-							} else if ed.hist_idx > 0 {
-								ed.hist_idx -= 1
-								clear(&ed.buf)
-								append(&ed.buf, ..transmute([]byte)ed.hist[ed.hist_idx])
-								ed.cursor = len(ed.buf)
-							}
-						case 'B': // Down arrow -> autocomplete next if open, else history next
-							editor_clear_sel(&ed)
-							matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
-							if len(matches) > 0 {
-								ed.ac_idx = (ed.ac_idx + 1) % len(matches)
-							} else if ed.hist_idx < len(ed.hist) - 1 {
-								ed.hist_idx += 1
-								clear(&ed.buf)
-								append(&ed.buf, ..transmute([]byte)ed.hist[ed.hist_idx])
-								ed.cursor = len(ed.buf)
+							sync.mutex_lock(&app.ui_mu)
+							if app.picker_open {
+								filtered := filter_picker_sessions(app.picker_items[:], string(ed.buf[:]), context.temp_allocator)
+								if len(filtered) > 0 {
+									app.picker_idx = (app.picker_idx - 1 + len(filtered)) % len(filtered)
+								}
+								sync.mutex_unlock(&app.ui_mu)
 							} else {
-								ed.hist_idx = len(ed.hist)
-								clear(&ed.buf)
-								ed.cursor = 0
+								sync.mutex_unlock(&app.ui_mu)
+								matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+								if len(matches) > 0 {
+									ed.ac_idx = (ed.ac_idx - 1 + len(matches)) % len(matches)
+								} else if ed.hist_idx > 0 {
+									ed.hist_idx -= 1
+									clear(&ed.buf)
+									append(&ed.buf, ..transmute([]byte)ed.hist[ed.hist_idx])
+									ed.cursor = len(ed.buf)
+								}
+							}
+						case 'B': // Down arrow -> picker next, or autocomplete next, or history next
+							editor_clear_sel(&ed)
+							sync.mutex_lock(&app.ui_mu)
+							if app.picker_open {
+								filtered := filter_picker_sessions(app.picker_items[:], string(ed.buf[:]), context.temp_allocator)
+								if len(filtered) > 0 {
+									app.picker_idx = (app.picker_idx + 1) % len(filtered)
+								}
+								sync.mutex_unlock(&app.ui_mu)
+							} else {
+								sync.mutex_unlock(&app.ui_mu)
+								matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+								if len(matches) > 0 {
+									ed.ac_idx = (ed.ac_idx + 1) % len(matches)
+								} else if ed.hist_idx < len(ed.hist) - 1 {
+									ed.hist_idx += 1
+									clear(&ed.buf)
+									append(&ed.buf, ..transmute([]byte)ed.hist[ed.hist_idx])
+									ed.cursor = len(ed.buf)
+								} else {
+									ed.hist_idx = len(ed.hist)
+									clear(&ed.buf)
+									ed.cursor = 0
+								}
 							}
 						case 'D':
 							if seq == "1;2" {
@@ -409,6 +439,15 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 
 			switch b {
 			case 0x03: // Ctrl+C
+				sync.mutex_lock(&app.ui_mu)
+				was_picker := app.picker_open
+				sync.mutex_unlock(&app.ui_mu)
+				if was_picker {
+					clear(&ed.buf)
+					ed.cursor = 0
+					tui_close_resume_picker(app)
+					continue
+				}
 				sync.mutex_lock(&iq.mu)
 				busy := iq.busy
 				sync.mutex_unlock(&iq.mu)
@@ -496,6 +535,28 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 				}
 
 			case '\r':
+				// If visual session picker is open, select the highlighted session and resume it!
+				sync.mutex_lock(&app.ui_mu)
+				if app.picker_open {
+					filtered := filter_picker_sessions(app.picker_items[:], string(ed.buf[:]), context.temp_allocator)
+					chosen_id := ""
+					if len(filtered) > 0 {
+						sel := clamp(app.picker_idx, 0, len(filtered) - 1)
+						chosen_id = strings.clone(filtered[sel].id, context.temp_allocator)
+					}
+					app.picker_open = false
+					app.picker_idx = 0
+					sync.mutex_unlock(&app.ui_mu)
+					clear(&ed.buf)
+					ed.cursor = 0
+					editor_clear_sel(&ed)
+					if len(chosen_id) > 0 {
+						iq_submit_line(app, fmt.tprintf("/resume %s", chosen_id))
+					}
+					continue
+				}
+				sync.mutex_unlock(&app.ui_mu)
+
 				line := strings.trim_space(string(ed.buf[:]))
 				// If user hit Enter on a partial slash command (e.g. "/comp"), resolve to highlighted match
 				if matches := match_slash_commands(line, context.temp_allocator); len(matches) > 0 {

@@ -291,13 +291,16 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 		}
 
 	case "/resume":
-		loaded, ok := load_session(cfg^, arg)
-		if !ok {
-			renderer_commit(&app.renderer, fmt.tprintf("%sCould not load session '%s'.%s", C_RED, arg, C_RESET))
+		if len(arg) == 0 && app.renderer.is_tty {
+			tui_open_resume_picker(app)
 		} else {
-			sess^ = loaded
-			renderer_commit(&app.renderer, fmt.tprintf("%sResumed session %s (%d messages, %d total tokens).%s",
-				C_GREEN, sess.id, len(sess.messages), sess.usage.total_tokens, C_RESET))
+			loaded, ok := load_session(cfg^, arg)
+			if !ok {
+				renderer_commit(&app.renderer, fmt.tprintf("%sCould not load session '%s'.%s", C_RED, arg, C_RESET))
+			} else {
+				sess^ = loaded
+				tui_replay_session(app)
+			}
 		}
 
 	case "/effort":
