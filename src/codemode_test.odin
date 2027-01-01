@@ -6,6 +6,8 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:thread"
+import "core:time"
 
 @(private = "file")
 call_codemode :: proc(code: string) -> string {
@@ -87,6 +89,28 @@ test_codemode_tool_contract :: proc(t: ^testing.T) {
 	}
 		testing.expect_value(t, call_codemode(`throw "";`), "exit_code: 1\n")
 	testing.expect_value(t, call_codemode(`return state.count;`), "exit_code: 0\n7\n")
+	timeout := execute_codemode(`while (true) {}`, context.temp_allocator, 150 * time.Millisecond)
+	testing.expect(t, strings.has_prefix(timeout, "exit_code: 1\n") && strings.contains(timeout, "timed out"), timeout)
+
+	marker, _ := filepath.join({dir, "running"}, context.temp_allocator)
+	canceller := thread.create_and_start_with_poly_data(marker, proc(path: string) {
+		start := time.tick_now()
+		for !os.is_file(path) && time.tick_since(start) < 3 * time.Second {
+			time.sleep(10 * time.Millisecond)
+		}
+		set_turn_cancelled(true)
+	})
+	cancelled := call_codemode(`
+		console.log("started");
+		sh('touch "$XDG_CONFIG_HOME/running"');
+		while (true) {}
+	`)
+	thread.join(canceller)
+	thread.destroy(canceller)
+	set_turn_cancelled(false)
+	testing.expect(t, os.is_file(marker), "the worker reached the host callback before cancellation")
+	testing.expect(t, strings.has_prefix(cancelled, "exit_code: 1\nstarted\n") &&
+		strings.contains(cancelled, "cancelled by user"), cancelled)
 	testing.expect_value(t, os.write_entire_file(melz_path("codemode_state.json", context.temp_allocator), "invalid"), nil)
 	testing.expect_value(t, call_codemode(`return Object.keys(state).length;`), "exit_code: 0\n0\n")
 }

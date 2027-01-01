@@ -32,8 +32,7 @@ format_doctor_report :: proc(cfg: Config, allocator := context.temp_allocator) -
 		fmt.sbprintf(&b, "  api key:      %smissing%s (configure keyctl or fnox)\n", C_RED, C_RESET)
 	}
 
-	// 2. Embedded QuickJS + runtime binaries
-	fmt.sbprintf(&b, "  codemode:     %sok%s (embedded QuickJS-NG)\n", C_GREEN, C_RESET)
+	fmt.sbprintf(&b, "  codemode:     %sok%s (embedded odin-js)\n", C_GREEN, C_RESET)
 	bins := [?]string{"bash", "git", "keyctl"}
 	for bin in bins {
 		if ver, ok := check_bin(bin); ok {

@@ -42,6 +42,9 @@ main :: proc() {
 	// Handle subcommands that don't require the interactive loop
 	if len(args) > 0 {
 		switch args[0] {
+		case CODEMODE_WORKER_ARG:
+			run_codemode_worker()
+			return
 		case "-h", "--help", "help":
 			print_cli_help()
 			return
