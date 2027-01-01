@@ -1,7 +1,9 @@
 package main
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
+import "core:thread"
 
 Turn_Result :: struct {
 	ok:        bool,
@@ -116,21 +118,23 @@ run_agent_turn :: proc(
 		}
 
 		if len(res.message.tool_calls) > 0 {
-			for tc in res.message.tool_calls {
-				if is_turn_cancelled() {
-					if hooks.on_log != nil {
-						hooks.on_log(fmt.tprintf("%s[cancelled]%s Skipped remaining tools.", C_YELLOW, C_RESET), hooks.userdata)
-					}
-					return Turn_Result{ok = false, cancelled = true, err = "Cancelled by user", usage = total_turn_usage}
+			if is_turn_cancelled() {
+				if hooks.on_log != nil {
+					hooks.on_log(fmt.tprintf("%s[cancelled]%s Skipped remaining tools.", C_YELLOW, C_RESET), hooks.userdata)
 				}
+				return Turn_Result{ok = false, cancelled = true, err = "Cancelled by user", usage = total_turn_usage}
+			}
+
+			outputs := run_tool_calls_parallel(res.message.tool_calls, hooks, context.allocator)
+			defer delete(outputs)
+
+			for tc, i in res.message.tool_calls {
 				sess.usage.tool_calls += 1
-				if hooks.on_tool_start != nil do hooks.on_tool_start(tc, hooks.userdata)
-				out := execute_tool(tc)
-				if hooks.on_tool_end != nil do hooks.on_tool_end(tc, out, hooks.userdata)
+				if hooks.on_tool_end != nil do hooks.on_tool_end(tc, outputs[i], hooks.userdata)
 				append(&sess.messages, Message{
 					role         = strings.clone("tool"),
 					tool_call_id = strings.clone(tc.id),
-					content      = out,
+					content      = outputs[i],
 				})
 			}
 
@@ -151,6 +155,60 @@ run_agent_turn :: proc(
 		hooks.on_log(fmt.tprintf("%s[warn]%s Reached max_tool_steps (%d).", C_YELLOW, C_RESET, cfg.max_tool_steps), hooks.userdata)
 	}
 	return Turn_Result{ok = true, content = last_content, usage = total_turn_usage}
+}
+
+@(private = "file")
+Tool_Worker_Task :: struct {
+	tc:        Tool_Call,
+	out_slot:  ^string,
+	allocator: mem.Allocator,
+}
+
+@(private = "file")
+tool_worker_proc :: proc(task: ^Tool_Worker_Task) {
+	defer free_all(context.temp_allocator)
+	task.out_slot^ = execute_tool(task.tc, task.allocator)
+}
+
+// run_tool_calls_parallel executes 1 tool directly, or N > 1 tools concurrently on OS worker threads,
+// returning outputs in deterministic original order.
+run_tool_calls_parallel :: proc(
+	calls: []Tool_Call,
+	hooks: Turn_Hooks,
+	allocator := context.allocator,
+) -> []string {
+	n := len(calls)
+	outputs := make([]string, n, allocator)
+	if n == 0 do return outputs
+
+	if n == 1 {
+		if hooks.on_tool_start != nil do hooks.on_tool_start(calls[0], hooks.userdata)
+		outputs[0] = execute_tool(calls[0], allocator)
+		return outputs
+	}
+
+	if hooks.on_status != nil {
+		hooks.on_status(fmt.tprintf("running %d tools in parallel… (Ctrl+C cancel)", n), hooks.userdata)
+	}
+
+	tasks := make([]Tool_Worker_Task, n, context.temp_allocator)
+	workers := make([]^thread.Thread, n, context.temp_allocator)
+
+	for i := 0; i < n; i += 1 {
+		tasks[i] = Tool_Worker_Task{
+			tc        = calls[i],
+			out_slot  = &outputs[i],
+			allocator = allocator,
+		}
+		workers[i] = thread.create_and_start_with_poly_data(&tasks[i], tool_worker_proc)
+	}
+
+	for w in workers {
+		thread.join(w)
+		thread.destroy(w)
+	}
+
+	return outputs
 }
 
 @(private = "file")

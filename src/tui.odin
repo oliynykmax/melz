@@ -52,10 +52,13 @@ Tui_App :: struct {
 	ctrl_c_armed:     bool,
 	status_text:     string,
 	git_summary:     string, // cached; never spawns git inside tui_rerender!
-	live_thinking:   strings.Builder,
-	live_content:    strings.Builder,
-	spinner_tick:    int,
+	live_thinking:    strings.Builder,
+	live_content:     strings.Builder,
+	spinner_tick:     int,
+	busy_started_at:  time.Time,
 	last_stream_draw: time.Time,
+	stop_threads:     bool,
+	git_refreshing:   bool,
 }
 
 @(private = "file")
@@ -76,13 +79,46 @@ fmt_k :: proc(n: int) -> string {
 	return fmt.tprintf("%d", n)
 }
 
-tui_refresh_git :: proc(app: ^Tui_App) {
-	if app == nil do return
+@(private = "file")
+git_refresh_worker :: proc(app: ^Tui_App) {
+	defer {
+		free_all(context.temp_allocator)
+		sync.atomic_store(&app.git_refreshing, false)
+	}
 	summary := git_status_summary()
 	sync.mutex_lock(&app.ui_mu)
 	delete(app.git_summary)
 	app.git_summary = summary
 	sync.mutex_unlock(&app.ui_mu)
+	if !sync.atomic_load(&app.stop_threads) {
+		tui_rerender(app)
+	}
+}
+
+// tui_refresh_git refreshes git branch/diff status asynchronously without blocking the UI.
+tui_refresh_git :: proc(app: ^Tui_App) {
+	if app == nil do return
+	if _, ok := sync.atomic_compare_exchange_strong(&app.git_refreshing, false, true); !ok {
+		return // already refreshing
+	}
+	_ = thread.create_and_start_with_poly_data(app, git_refresh_worker, self_cleanup = true)
+}
+
+// tui_ticker_proc drives the live spinner + elapsed timer at ~100ms while busy (zero CPU when idle).
+@(private = "file")
+tui_ticker_proc :: proc(app: ^Tui_App) {
+	for !sync.atomic_load(&app.stop_threads) {
+		defer free_all(context.temp_allocator)
+		time.sleep(100 * time.Millisecond)
+		if sync.atomic_load(&app.stop_threads) do return
+		_, _, busy := iq_counts(app.iq)
+		if !busy do continue
+
+		sync.mutex_lock(&app.ui_mu)
+		app.spinner_tick += 1
+		sync.mutex_unlock(&app.ui_mu)
+		tui_rerender(app)
+	}
 }
 
 // tui_rerender builds the entire bottom live region and hands it to Renderer as one atomic frame.
@@ -107,6 +143,10 @@ tui_rerender :: proc(app: ^Tui_App) {
 	think_s := strings.clone(strings.to_string(app.live_thinking), context.temp_allocator)
 	content_s := strings.clone(strings.to_string(app.live_content), context.temp_allocator)
 	spin_idx := app.spinner_tick % len(SPINNER_FRAMES)
+	elapsed_secs := 0
+	if busy && app.busy_started_at._nsec > 0 {
+		elapsed_secs = int(time.duration_seconds(time.since(app.busy_started_at)))
+	}
 	sync.mutex_unlock(&app.ui_mu)
 
 	// 1. Live activity / streaming preview (compact, width-clamped)
@@ -127,7 +167,8 @@ tui_rerender :: proc(app: ^Tui_App) {
 			}
 		}
 		if len(status_text) > 0 {
-			append(&lines, fmt.tprintf("  %s%s %s%s", C_DIM, SPINNER_FRAMES[spin_idx], clamp_plain(status_text, w - 6), C_RESET))
+			with_time := elapsed_secs > 0 ? fmt.tprintf("%s · %ds", status_text, elapsed_secs) : status_text
+			append(&lines, fmt.tprintf("  %s%s %s%s", C_DIM, SPINNER_FRAMES[spin_idx], clamp_plain(with_time, w - 6), C_RESET))
 		}
 	}
 
@@ -421,6 +462,9 @@ tui_drain_steer_cb :: proc(ud: rawptr) -> []string {
 
 tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
 	app.last_snapshot = git_capture_snapshot(len(app.sess.messages))
+	sync.mutex_lock(&app.ui_mu)
+	app.busy_started_at = time.now()
+	sync.mutex_unlock(&app.ui_mu)
 	iq_set_busy(app.iq, true)
 	defer {
 		iq_set_busy(app.iq, false)
@@ -507,6 +551,13 @@ run_tui :: proc(
 
 	tui_refresh_git(app)
 	tui_rerender(app)
+
+	ticker := thread.create_and_start_with_poly_data(app, tui_ticker_proc)
+	defer {
+		sync.atomic_store(&app.stop_threads, true)
+		thread.join(ticker)
+		thread.destroy(ticker)
+	}
 
 	if app.renderer.is_tty {
 		_ = thread.create_and_start_with_poly_data(app, raw_stdin_reader_proc, self_cleanup = true)

@@ -2,6 +2,7 @@ package main
 
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 @(test)
 test_visible_len_ignores_ansi :: proc(t: ^testing.T) {
@@ -75,4 +76,22 @@ test_generate_session_id_unique :: proc(t: ^testing.T) {
 	testing.expect(t, len(a) > 8, "session id should be non-trivial")
 	testing.expect(t, a != b, "two generated session IDs should differ")
 	testing.expect_value(t, strings.count(a, "-"), 2)
+}
+
+@(test)
+test_parallel_tool_calls_run_concurrently_in_order :: proc(t: ^testing.T) {
+	calls := []Tool_Call{
+		{id = "1", name = "bash", arguments = `{"command":"sleep 0.25 && echo ONE"}`},
+		{id = "2", name = "bash", arguments = `{"command":"sleep 0.25 && echo TWO"}`},
+		{id = "3", name = "bash", arguments = `{"command":"sleep 0.25 && echo THREE"}`},
+	}
+	start := time.now()
+	outs := run_tool_calls_parallel(calls, Turn_Hooks{}, context.temp_allocator)
+	elapsed := time.duration_seconds(time.since(start))
+
+	testing.expect_value(t, len(outs), 3)
+	testing.expect(t, strings.contains(outs[0], "ONE"), "slot 0 should contain ONE")
+	testing.expect(t, strings.contains(outs[1], "TWO"), "slot 1 should contain TWO")
+	testing.expect(t, strings.contains(outs[2], "THREE"), "slot 2 should contain THREE")
+	testing.expect(t, elapsed < 0.65, "3 parallel 0.25s commands should finish well under 0.75s")
 }
