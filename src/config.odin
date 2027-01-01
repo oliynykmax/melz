@@ -41,7 +41,7 @@ default_config :: proc(allocator := context.allocator) -> Config {
 		max_context_tokens    = 200_000, // practical compaction ceiling (model supports 1M)
 		compact_threshold_pct = 80,
 		show_thinking         = false,
-		max_tool_steps        = 25,
+		max_tool_steps        = 200,
 		system_prompt         = strings.clone(
 			"You are melz, a fast, pragmatic coding agent running in a local workspace with full access (no permission prompts).\n" +
 			"You have two tools:\n" +

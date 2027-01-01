@@ -65,7 +65,7 @@ run_agent_turn :: proc(
 	last_content := ""
 	total_turn_usage := Usage{}
 
-	for step := 0; step < cfg.max_tool_steps; step += 1 {
+	for step := 0; cfg.max_tool_steps <= 0 || step < cfg.max_tool_steps; step += 1 {
 		if is_turn_cancelled() {
 			return Turn_Result{ok = false, cancelled = true, err = "Cancelled by user", usage = total_turn_usage}
 		}

@@ -73,6 +73,20 @@ Term_Raw_State :: struct {
 	orig:   posix.termios,
 }
 
+@(private = "file")
+g_saved_termios: posix.termios
+@(private = "file")
+g_saved_termios_active: bool
+
+@(private = "file")
+on_term_signal :: proc "c" (sig: posix.Signal) {
+	if g_saved_termios_active {
+		_ = posix.tcsetattr(posix.STDIN_FILENO, .TCSANOW, &g_saved_termios)
+		g_saved_termios_active = false
+	}
+	posix._exit(128 + i32(sig))
+}
+
 term_enable_raw :: proc() -> Term_Raw_State {
 	if !os.is_tty(os.stdin) {
 		return {}
@@ -90,6 +104,11 @@ term_enable_raw :: proc() -> Term_Raw_State {
 	if posix.tcsetattr(posix.STDIN_FILENO, .TCSAFLUSH, &raw) != .OK {
 		return {}
 	}
+	g_saved_termios = orig
+	g_saved_termios_active = true
+	_ = posix.signal(.SIGTERM, on_term_signal)
+	_ = posix.signal(.SIGHUP, on_term_signal)
+
 	// Enable bracketed paste (keep mouse capture OFF so native terminal drag-select works!)
 	_, _ = os.write(os.stdout, transmute([]byte)string("\x1b[?2004h"))
 	return Term_Raw_State{active = true, orig = orig}
@@ -99,6 +118,7 @@ term_disable_raw :: proc(st: ^Term_Raw_State) {
 	if !st.active do return
 	_, _ = os.write(os.stdout, transmute([]byte)string("\x1b[?2004l"))
 	_ = posix.tcsetattr(posix.STDIN_FILENO, .TCSAFLUSH, &st.orig)
+	g_saved_termios_active = false
 	st.active = false
 }
 

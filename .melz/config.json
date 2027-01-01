@@ -4,7 +4,7 @@
   "max_context_tokens": 200000,
   "compact_threshold_pct": 80,
   "show_thinking": false,
-  "max_tool_steps": 25,
+  "max_tool_steps": 200,
   "sessions_dir": ".melz/sessions",
   "skills_dir": ".melz/skills",
   "system_prompt": "You are melz, a fast, pragmatic coding agent running in a local workspace. Your only tool is `bash` (full access, no permission prompts). Use `bash` to inspect files, edit code, run tests, and spawn isolated subagents via `melz -p \"...\"` when helpful. Be concise, verify your changes, and report results clearly."
