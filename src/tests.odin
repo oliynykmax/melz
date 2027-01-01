@@ -136,16 +136,21 @@ test_parallel_tool_calls_run_concurrently_in_order :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_format_tool_streak_line :: proc(t: ^testing.T) {
-	single := format_tool_streak_line(1, 3, 3, 0, 12, "bash", "ls -la")
+test_tool_streak_folding :: proc(t: ^testing.T) {
+	s := Tool_Streak{}
+	streak_push(&s, Tool_Record{id = 3, name = "bash", label = "ls -la", lines = 12, exit_ok = true})
+	single := streak_flush(&s)
 	testing.expect(t, strings.contains(single, "bash"), "single tool shows tool name")
 	testing.expect(t, strings.contains(single, "#3"), "single tool shows id")
+	testing.expect_value(t, s.count, 0)
 
-	multi := format_tool_streak_line(5, 1, 5, 0, 20, "bash", "git status")
+	for i := 1; i <= 5; i += 1 {
+		streak_push(&s, Tool_Record{id = i, name = "bash", label = "git status", lines = 20, exit_ok = i != 2 && i != 4})
+	}
+	multi := streak_flush(&s)
 	testing.expect(t, strings.contains(multi, "5 tools"), "multi-tool streak shows count")
 	testing.expect(t, strings.contains(multi, "#1–#5"), "multi-tool streak shows id range")
+	testing.expect(t, strings.contains(multi, "2 err"), "error count shown when non-zero")
 	testing.expect(t, strings.contains(multi, "/expand"), "multi-tool streak hints /expand")
-
-	with_err := format_tool_streak_line(4, 2, 5, 2, 10, "bash", "make")
-	testing.expect(t, strings.contains(with_err, "2 err"), "error count shown when non-zero")
+	testing.expect_value(t, s.count, 0)
 }
