@@ -332,6 +332,7 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 		fmt.sbprintf(&b, "  max_context_tokens:    %d\n", cfg.max_context_tokens)
 		fmt.sbprintf(&b, "  compact_threshold_pct: %d%%\n", cfg.compact_threshold_pct)
 		fmt.sbprintf(&b, "  show_thinking:         %v\n", cfg.show_thinking)
+		fmt.sbprintf(&b, "  clear_on_start:        %v\n", cfg.clear_on_start)
 		fmt.sbprintf(&b, "  max_tool_steps:        %d\n", cfg.max_tool_steps)
 		fmt.sbprintf(&b, "  sessions_dir:          %s\n", cfg.sessions_dir)
 		fmt.sbprintf(&b, "  skills_dir:            %s\n", cfg.skills_dir)

@@ -17,6 +17,7 @@ Config :: struct {
 	max_context_tokens:    int,
 	compact_threshold_pct: int,    // auto-compact when prompt_tokens >= pct% of max_context_tokens (0 = off)
 	show_thinking:         bool,
+	clear_on_start:        bool,
 	max_tool_steps:        int,
 	system_prompt:         string,
 	sessions_dir:          string,
@@ -41,6 +42,7 @@ default_config :: proc(allocator := context.allocator) -> Config {
 		max_context_tokens    = 200_000, // practical compaction ceiling (model supports 1M)
 		compact_threshold_pct = 80,
 		show_thinking         = false,
+		clear_on_start        = true,
 		max_tool_steps        = 200,
 		system_prompt         = strings.clone(
 			"You are melz, a fast, pragmatic coding agent running in a local workspace with full access (no permission prompts).\n" +
@@ -123,6 +125,11 @@ overlay_config_file :: proc(cfg: ^Config, path: string, allocator := context.all
 			cfg.show_thinking = bool(b)
 		}
 	}
+	if bv, exists := obj["clear_on_start"]; exists {
+		if b, is_b := bv.(json.Boolean); is_b {
+			cfg.clear_on_start = bool(b)
+		}
+	}
 
 	// Parse mcp_servers: { "name": { "command": ["cmd", "arg1", ...] } }
 	if mcp_obj, ok_m := obj["mcp_servers"].(json.Object); ok_m {
@@ -170,6 +177,7 @@ save_config :: proc(cfg: Config, path: string) -> bool {
 	fmt.sbprintf(&b, "  \"max_context_tokens\": %d,\n", cfg.max_context_tokens)
 	fmt.sbprintf(&b, "  \"compact_threshold_pct\": %d,\n", cfg.compact_threshold_pct)
 	fmt.sbprintf(&b, "  \"show_thinking\": %v,\n", cfg.show_thinking)
+	fmt.sbprintf(&b, "  \"clear_on_start\": %v,\n", cfg.clear_on_start)
 	fmt.sbprintf(&b, "  \"max_tool_steps\": %d,\n", cfg.max_tool_steps)
 	strings.write_string(&b, `  "sessions_dir": `)
 	write_json_string(&b, cfg.sessions_dir)

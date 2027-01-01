@@ -754,7 +754,7 @@ run_tui :: proc(
 	iq.steer   = make([dynamic]string, 0, 4)
 
 	app := new(Tui_App)
-	renderer_init(&app.renderer)
+	renderer_init(&app.renderer, cfg.clear_on_start)
 	app.sess          = sess
 	app.cfg           = cfg
 	app.skills        = skills

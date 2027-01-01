@@ -36,6 +36,7 @@ TIOCGWINSZ :: c.ulong(0x5413)
 Renderer :: struct {
 	mu:              sync.Mutex,
 	is_tty:          bool,
+	clear_on_start:  bool,
 	prev_rows:       int, // total visual lines currently drawn in the live region
 	prev_cursor_row: int, // 0-indexed row inside the live region where cursor currently rests
 	last_lines:      [dynamic]string,
@@ -43,9 +44,13 @@ Renderer :: struct {
 	last_cur_col:    int, // 1-indexed terminal column
 }
 
-renderer_init :: proc(r: ^Renderer) {
+renderer_init :: proc(r: ^Renderer, clear_on_start := true) {
 	r.is_tty = os.is_tty(os.stdout) && os.is_tty(os.stdin)
+	r.clear_on_start = clear_on_start
 	r.last_lines = make([dynamic]string, 0, 16)
+	if r.is_tty && r.clear_on_start {
+		_, _ = os.write(os.stdout, transmute([]byte)string("\x1b[2J\x1b[H"))
+	}
 }
 
 renderer_real_cols :: proc() -> int {
