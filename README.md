@@ -1,62 +1,49 @@
 # melz
 
-A fast, minimal, native AI coding harness written in [Odin](https://odin-lang.org/), powered by DeepSeek (`deepseek-flash`).
+A native AI coding agent in [Odin](https://odin-lang.org/), backed by DeepSeek (`deepseek-flash`).
 
-## Design
+- **Two tools:** direct `bash` (no permission prompts, 120s timeout, head+tail truncation with log spill) and sandboxed JS `codemode` for orchestrating MCP servers, subagents, and shell calls without bloating context.
+- **No env vars or key files:** reads the API key from the Linux kernel keyring (`keyctl`) or `fnox`, then wipes it from memory on exit.
+- **Clean TUI:** flicker-free inline renderer, live Markdown, folded tool streaks, `!` shell mode, `Shift+Tab` effort switch, queuing/steering, visual `/resume` picker, and `/undo`.
+- **Zero repo clutter:** all state lives in `~/.config/melz/`. Auto-loads `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`.
 
-- **Two tools, zero schema bloat**: direct `bash` execution (no permission prompts, 120s timeout, 1 MiB cap, head+tail truncation with `~/.config/melz/logs/` spill) and embedded **QuickJS-NG `codemode`** (`pi-codemode` style sandboxed JS with `mcp.*`, `subagent.*`, `sh()`, and persistent `state` — zero Node.js dependency).
-- **No env vars, no plaintext key files**: loads the API key strictly from the Linux kernel keyring (`keyctl`) or `fnox` (piped directly into memory, wiping buffers on exit so child processes never inherit credentials).
-- **Inline differential TUI**: flicker-free synchronized output (`?2026h/?2026l`), full-width prompt box, live slash autocomplete, `!` shell mode, queuing & mid-turn steering, ANSI Markdown rendering, collapsed tool output, and native terminal scrollback/selection.
-- **Project-aware**: auto-discovers `AGENTS.md`, `CLAUDE.md`, and `*/SKILL.md` skills; shows git branch/diff in the status line and supports `/undo`.
+## Build
 
-## Requirements
-
-- Odin (`dev-2026-12` or newer) + `clang` + `libcurl` (QuickJS-NG is vendored and statically linked into the binary)
-- `keyctl` (recommended for Linux kernel keyring storage)
-
-## Build & Install
+Requires Odin (`dev-2026-12+`), `clang`, and `libcurl`.
 
 ```bash
-odin run build.odin -file -- install   # release build -> ~/.local/bin/melz
-odin run build.odin -file -- vet       # odin check src -vet -strict-style
-odin run build.odin -file -- test      # run unit tests (odin test src)
-odin run build.odin -file -- debug     # debug build
+odin run build.odin -file -- install   # build & install to ~/.local/bin/melz
+odin run build.odin -file -- test      # run unit tests
+odin run build.odin -file -- vet       # static checks
 ```
 
-## API Key Setup (No Env Vars, No Plaintext Files)
+## API Key
 
-`melz` checks secure secret backends in order:
+Checked in order (never env vars or plaintext files):
 
-1. **Linux kernel keyring (`keyctl`)** *(recommended)*:
+1. **Linux kernel keyring (`keyctl`):**
    ```bash
    keyctl session - bash -c 'keyctl link @u @s && read -rs KEY && KID=$(printf "%s" "$KEY" | keyctl padd user melz_deepseek_key @u) && keyctl setperm "$KID" 0x3f3f0000'
    ```
-2. **`fnox`**: `fnox set DEEPSEEK_API_KEY` (read via `fnox get` pipe)
+2. **`fnox`:** `fnox set DEEPSEEK_API_KEY`
 
 ## Usage
 
 ```bash
-melz                          # start interactive TUI
-melz resume [id-or-prefix]    # resume latest or matching session (or `melz -c`)
-melz usage [--json] [id]      # show API token usage & estimated USD spend
-melz doctor                   # run environment, key, skills, and MCP diagnostics
-melz status [--json]          # show active configuration and runtime status
-melz acp                      # start Agent Client Protocol (ACP) stdio server
-melz -p "Summarize git log"   # headless single-shot (also reads piped stdin; --json)
-melz mcp <list|tools|call>    # query configured stdio MCP servers
-melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
+melz                          # interactive TUI
+melz resume [id-or-prefix]    # resume a session (or `melz -c` for latest)
+melz usage [--json] [id]      # token usage & estimated USD spend
+melz doctor                   # check key, tools, skills, and MCP servers
+melz status [--json]          # active config & git status
+melz acp                      # ACP JSON-RPC stdio server
+melz -p "Summarize git log"   # single-shot headless mode (also reads stdin; --json)
+melz mcp <list|tools|call>    # query stdio MCP servers
+melz subagent <spawn|send|list|kill>
 ```
 
-### Interactive Shortcuts & Commands
+**Keys:** `Shift+Tab` cycle effort · `/` slash autocomplete · `!<cmd>` run bash directly · `><msg>` steer mid-turn · `Ctrl+C` cancel (2× to exit) · `Shift+←/→` select & copy · `Ctrl+J` newline.
 
-- **`Shift+Tab`** — cycle reasoning effort (`none → low → medium → high`)
-- **`/`** — live slash-command autocomplete (`↑`/`↓` select, `Tab` complete)
-- **`!<cmd>`** — shell mode (yellow box, executes directly in `bash`, zero API tokens)
-- **While busy**: type normally to **queue** for next turn; prefix with **`><msg>`** or `/steer <msg>` to **steer** mid-turn; **`Ctrl+C`** cancels the active turn
-- **Editing**: `↑`/`↓` history, `Ctrl+←/→` word nav, `Shift+←/→` select (auto-copies via OSC 52), `Ctrl+J` / `Alt+Enter` multiline, `2×Ctrl+C` or `Ctrl+D` to exit
-- **Key commands**: `/compact [focus]`, `/usage`, `/expand [n|all|off]`, `/undo`, `/diff`, `/copy`, `/subagent <task>`, `/skills`, `/mcp`, `/resume [prefix]`, `/effort`, `/model`
-
-## Configuration (`~/.config/melz/config.json`)
+## Config (`~/.config/melz/config.json`)
 
 ```json
 {
@@ -71,26 +58,3 @@ melz subagent <spawn|send|list|kill>  # persistent multi-turn subagents
   }
 }
 ```
-
-## Architecture
-
-| File | Responsibility |
-| --- | --- |
-| `src/main.odin` | CLI entry point, subcommands (`resume`, `usage`, `doctor`, `status`, `acp`, `mcp`, `subagent`, `-p --json`) |
-| `src/agent.odin` | Canonical agent loop (`run_agent_turn`) + `Turn_Hooks` |
-| `src/api.odin` | DeepSeek SSE streaming client, retries with jitter, `write_messages_json` |
-| `src/curl.odin` | `libcurl` FFI, low-speed stall detection, Ctrl+C cancellation |
-| `src/tools.odin` | `bash` (timeout, 1 MiB cap, head+tail truncation + log spill) & `codemode` dispatch |
-| `src/codemode.odin` | Embedded QuickJS-NG sandbox via C FFI (`mcp.*`, `subagent.*`, `sh`, persistent `state`) |
-| `src/mcp.odin` | Stdio JSON-RPC 2.0 MCP client |
-| `src/subagent.odin` | Isolated & persistent multi-turn subagents |
-| `src/session.odin` | CSPRNG session IDs, persistence, prefix resume, token accounting, user-role compaction |
-| `src/skills.odin` | `SKILL.md` + `AGENTS.md` / `CLAUDE.md` discovery |
-| `src/renderer.odin` | Inline differential terminal renderer (`?2026h/?2026l`, visual-row wrapping) |
-| `src/editor.odin` | Raw-mode UTF-8 line editor, history, bracketed paste, `Input_Queue` |
-| `src/tui.odin` | TUI view-model, layout, streaming throttle, `Turn_Hooks` wiring |
-| `src/commands.odin` | Slash-command registry, autocomplete matcher, `!` shell mode |
-| `src/markdown.odin` | ANSI Markdown renderer |
-| `src/git.odin` | Git branch/diff status and `/undo` snapshots |
-| `src/secrets.odin` | Keyring / `fnox` / file secret loader with memory wiping |
-| `src/clipboard.odin` | OSC 52 + `wl-copy` / `xclip` / `xsel` clipboard integration |
