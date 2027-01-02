@@ -350,7 +350,7 @@ tui_rerender :: proc(app: ^Tui_App) {
 			append(&lines, fmt.tprintf("  %s  (%d/%d · ↑/↓ select · type to filter · Enter resume · Esc cancel)%s",
 				C_DIM, sel + 1, len(filtered), C_RESET))
 		}
-	} else if ac_matches := match_slash_commands(ed_text, context.temp_allocator); len(ac_matches) > 0 {
+	} else if ac_matches := match_slash_commands(ed_text, context.temp_allocator, app.skills); len(ac_matches) > 0 {
 		sel := clamp(ed_ac_idx, 0, len(ac_matches) - 1)
 		max_vis := 6
 		win_start := 0
@@ -969,6 +969,16 @@ run_tui :: proc(
 		}
 
 		if strings.has_prefix(prompt.display, "/") {
+			// Human-invoked skill (`/skill-name [request]`): built-ins win, otherwise embed SKILL.md and run a turn.
+			if expanded, skill_name, is_skill := expand_skill_invocation(app.skills, prompt.text, context.temp_allocator); is_skill {
+				renderer_commit(&app.renderer, fmt.tprintf("%s[skill]%s %s", C_CYAN, C_RESET, skill_name))
+				tui_run_turn(app, api_key, expanded, prompt.images)
+				if app.want_projects {
+					set_turn_detached(false)
+					return true
+				}
+				continue
+			}
 			if handle_slash_command(prompt.display, app, api_key) do return app.want_projects
 			tui_rerender(app)
 			continue

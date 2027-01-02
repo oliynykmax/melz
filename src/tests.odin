@@ -391,6 +391,46 @@ test_daemon_peer_send_and_list_active :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_skill_invocation_and_autocomplete :: proc(t: ^testing.T) {
+	skill_path := fmt.tprintf("/tmp/melz-skill-%d.md", time.to_unix_nanoseconds(time.now()))
+	defer _ = os.remove(skill_path)
+	_ = os.write_entire_file(skill_path, transmute([]byte)string("---\nname: review\ndescription: Review code\n---\nCheck for bugs."))
+
+	skills := []Skill{
+		{name = "review", description = "Review code", path = skill_path},
+		{name = "help", description = "collides with built-in", path = skill_path},
+	}
+
+	// Autocomplete includes the skill, tagged as [skill]
+	m := match_slash_commands("/rev", context.temp_allocator, skills)
+	testing.expect_value(t, len(m), 1)
+	testing.expect_value(t, m[0].name, "/review")
+	testing.expect(t, strings.has_prefix(m[0].desc, "[skill]"), "skill autocomplete desc is tagged")
+
+	// A skill named like a built-in never shadows it
+	mh := match_slash_commands("/help", context.temp_allocator, skills)
+	testing.expect_value(t, len(mh), 1)
+	testing.expect(t, !strings.has_prefix(mh[0].desc, "[skill]"), "built-in wins over skill")
+
+	// Invocation embeds SKILL.md and the user's request
+	exp, name, ok := expand_skill_invocation(skills, "/review check auth", context.temp_allocator)
+	testing.expect(t, ok, "skill invocation should expand")
+	testing.expect_value(t, name, "review")
+	testing.expect(t, strings.contains(exp, "Check for bugs."), "skill body embedded")
+	testing.expect(t, strings.has_suffix(exp, "check auth"), "user request appended")
+
+	// No argument falls back to the default request
+	exp2, _, ok2 := expand_skill_invocation(skills, "/review", context.temp_allocator)
+	testing.expect(t, ok2 && strings.contains(exp2, "Apply this skill"), "default request used")
+
+	// Built-ins and unknown names are not treated as skills
+	_, _, ok3 := expand_skill_invocation(skills, "/help", context.temp_allocator)
+	testing.expect(t, !ok3, "built-in is not a skill invocation")
+	_, _, ok4 := expand_skill_invocation(skills, "/nope", context.temp_allocator)
+	testing.expect(t, !ok4, "unknown name is not a skill invocation")
+}
+
+@(test)
 test_settings_menu_and_trimmed_slash_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(match_slash_commands("/settings", context.temp_allocator)), 1)
 	testing.expect_value(t, len(match_slash_commands("/mcp", context.temp_allocator)), 1)

@@ -30,8 +30,22 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/exit",     "",                  "Save session and quit",                        false},
 }
 
+// is_builtin_slash_cmd reports whether `cmd` (e.g. "/help") is a built-in command or alias.
+// Built-ins always take precedence over human-invokable skills of the same name.
+is_builtin_slash_cmd :: proc(cmd: string) -> bool {
+	for def in SLASH_COMMANDS {
+		if def.name == cmd do return true
+	}
+	switch cmd {
+	case "/quit", "/new", "/tools":
+		return true
+	}
+	return false
+}
+
 // match_slash_commands returns matching commands when `input` is an active slash prefix (no space/newline yet).
-match_slash_commands :: proc(input: string, allocator := context.temp_allocator) -> []Slash_Cmd_Def {
+// Discovered skills are appended as `/skill-name` entries so humans can invoke them directly.
+match_slash_commands :: proc(input: string, allocator := context.temp_allocator, skills: []Skill = nil) -> []Slash_Cmd_Def {
 	if len(input) == 0 || input[0] != '/' do return nil
 	if strings.index_any(input, " \t\n") >= 0 do return nil
 
@@ -41,6 +55,18 @@ match_slash_commands :: proc(input: string, allocator := context.temp_allocator)
 		if strings.has_prefix(cmd.name, lower_in) {
 			append(&matches, cmd)
 		}
+	}
+	for s in skills {
+		name := fmt.aprintf("/%s", s.name, allocator = allocator)
+		if is_builtin_slash_cmd(name) do continue
+		if !strings.has_prefix(strings.to_lower(name, context.temp_allocator), lower_in) do continue
+		desc_src := len(s.description) > 0 ? s.description : s.path
+		append(&matches, Slash_Cmd_Def{
+			name     = name,
+			args     = "[request]",
+			desc     = fmt.aprintf("[skill] %s", desc_src, allocator = allocator),
+			has_args = true,
+		})
 	}
 	return matches[:]
 }
@@ -53,6 +79,7 @@ format_help :: proc() -> string {
 		fmt.sbprintf(&b, "  %-28s %s\n", sig, cmd.desc)
 	}
 	strings.write_string(&b, "  !<command>                   Run a bash command directly (shell mode)\n")
+	strings.write_string(&b, "  /<skill> [request]           Invoke a discovered SKILL.md directly (see autocomplete)\n")
 	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · Shift+Tab effort · Ctrl+O thinking · Ctrl+P projects · Ctrl+V image · ↑/↓ history · Shift+←/→ copy · 2×Ctrl+C exit", C_DIM, C_RESET)
 	return strings.to_string(b)
 }

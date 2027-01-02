@@ -37,14 +37,7 @@ projects_file_path :: proc(allocator := context.temp_allocator) -> string {
 }
 
 scratch_dir_path :: proc(allocator := context.temp_allocator) -> string {
-	if xdg := os.get_env("XDG_CACHE_HOME", context.temp_allocator); len(xdg) > 0 {
-		p, _ := filepath.join({xdg, "melz", "scratch"}, allocator)
-		return p
-	}
-	home := os.get_env("HOME", context.temp_allocator)
-	if len(home) == 0 do home = "/tmp"
-	p, _ := filepath.join({home, ".cache", "melz", "scratch"}, allocator)
-	return p
+	return melz_cache_path("scratch", allocator)
 }
 
 // expand_project_path expands leading "~/" and resolves relative paths against cwd.

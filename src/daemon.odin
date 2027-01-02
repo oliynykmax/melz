@@ -128,13 +128,6 @@ unix_write_all :: proc(fd: c.int, data: []byte) -> bool {
 	return true
 }
 
-json_bool :: proc(obj: json.Object, key: string, default_val: bool = false) -> bool {
-	if v, ok := obj[key]; ok {
-		if b, is_b := v.(json.Boolean); is_b do return bool(b)
-	}
-	return default_val
-}
-
 unix_write_line :: proc(fd: c.int, line: string) -> bool {
 	if !unix_write_all(fd, transmute([]byte)line) do return false
 	nl := [1]byte{'\n'}

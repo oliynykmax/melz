@@ -476,6 +476,13 @@ json_f64 :: proc(obj: json.Object, key: string) -> f64 {
 	return 0
 }
 
+json_bool :: proc(obj: json.Object, key: string, default_val: bool = false) -> bool {
+	if v, ok := obj[key]; ok {
+		if b, is_b := v.(json.Boolean); is_b do return bool(b)
+	}
+	return default_val
+}
+
 json_str :: proc(obj: json.Object, key: string) -> (string, bool) {
 	val, exists := obj[key]
 	if !exists do return "", false

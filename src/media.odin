@@ -30,14 +30,7 @@ Queued_Prompt :: struct {
 }
 
 images_cache_dir :: proc(allocator := context.temp_allocator) -> string {
-	if xdg := os.get_env("XDG_CACHE_HOME", context.temp_allocator); len(xdg) > 0 {
-		p, _ := filepath.join({xdg, "melz", "images"}, allocator)
-		return p
-	}
-	home := os.get_env("HOME", context.temp_allocator)
-	if len(home) == 0 do home = "/tmp"
-	p, _ := filepath.join({home, ".cache", "melz", "images"}, allocator)
-	return p
+	return melz_cache_path("images", allocator)
 }
 
 image_mime_for_path :: proc(path: string) -> (mime: string, ok: bool) {

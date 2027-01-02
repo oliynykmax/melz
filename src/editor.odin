@@ -338,7 +338,7 @@ editor_word_right :: proc(ed: ^Editor) {
 @(private = "file")
 editor_sync_to_app :: proc(app: ^Tui_App, ed: ^Editor) {
 	// Keep ac_idx clamped to active slash matches
-	matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+	matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator, app.skills)
 	if len(matches) == 0 {
 		ed.ac_idx = 0
 	} else if ed.ac_idx >= len(matches) {
@@ -468,7 +468,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 								sync.mutex_unlock(&app.ui_mu)
 							} else {
 								sync.mutex_unlock(&app.ui_mu)
-								matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+								matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator, app.skills)
 								if len(matches) > 0 {
 									ed.ac_idx = (ed.ac_idx - 1 + len(matches)) % len(matches)
 								} else if ed.hist_idx > 0 {
@@ -492,7 +492,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 								sync.mutex_unlock(&app.ui_mu)
 							} else {
 								sync.mutex_unlock(&app.ui_mu)
-								matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+								matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator, app.skills)
 								if len(matches) > 0 {
 									ed.ac_idx = (ed.ac_idx + 1) % len(matches)
 								} else if ed.hist_idx < len(ed.hist) - 1 {
@@ -691,7 +691,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 				}
 
 			case 0x09: // Tab -> complete highlighted slash command
-				matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
+				matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator, app.skills)
 				if len(matches) > 0 {
 					idx := clamp(ed.ac_idx, 0, len(matches) - 1)
 					chosen := matches[idx]
@@ -748,7 +748,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 				display := strings.trim_space(string(ed.buf[:]))
 				// If user hit Enter on a partial slash command (e.g. "/comp"), resolve to highlighted match
 				if len(ed.pastes) == 0 && len(ed.images) == 0 {
-					if matches := match_slash_commands(display, context.temp_allocator); len(matches) > 0 {
+					if matches := match_slash_commands(display, context.temp_allocator, app.skills); len(matches) > 0 {
 						idx := clamp(ed.ac_idx, 0, len(matches) - 1)
 						if matches[idx].name != display {
 							display = matches[idx].name

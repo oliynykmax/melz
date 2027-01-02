@@ -219,6 +219,9 @@ main :: proc() {
 			fmt.eprintln("Error: -p requires a prompt argument or piped stdin")
 			os.exit(1)
 		}
+		if expanded, _, is_skill := expand_skill_invocation(skills, final_prompt, context.temp_allocator); is_skill {
+			final_prompt = expanded
+		}
 
 		should_save := do_resume || save_headless
 		hooks := Turn_Hooks{}

@@ -40,6 +40,20 @@ melz_path :: proc(sub: string, allocator := context.allocator) -> string {
 	return p
 }
 
+// melz_cache_path returns $XDG_CACHE_HOME/melz/<sub> (or ~/.cache/melz/<sub>, falling back to /tmp/melz/<sub>).
+melz_cache_path :: proc(sub: string, allocator := context.allocator) -> string {
+	if xdg := os.get_env("XDG_CACHE_HOME", context.temp_allocator); len(xdg) > 0 {
+		p, _ := filepath.join({xdg, "melz", sub}, allocator)
+		return p
+	}
+	if home := os.get_env("HOME", context.temp_allocator); len(home) > 0 {
+		p, _ := filepath.join({home, ".cache", "melz", sub}, allocator)
+		return p
+	}
+	p, _ := filepath.join({"/tmp", "melz", sub}, allocator)
+	return p
+}
+
 default_config :: proc(allocator := context.allocator) -> Config {
 	return Config{
 		model                 = strings.clone(DEFAULT_MODEL, allocator),

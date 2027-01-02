@@ -154,6 +154,41 @@ parse_skill_frontmatter :: proc(text: string, fallback_name: string) -> (name: s
 	return
 }
 
+// find_skill looks up a discovered skill by name (case-insensitive).
+find_skill :: proc(skills: []Skill, name: string) -> (Skill, bool) {
+	for s in skills {
+		if strings.equal_fold(s.name, name) do return s, true
+	}
+	return {}, false
+}
+
+// expand_skill_invocation turns a human-typed `/skill-name [request]` into a full prompt that embeds the
+// skill's SKILL.md. Built-in slash commands always win over skills of the same name.
+expand_skill_invocation :: proc(skills: []Skill, input: string, allocator := context.allocator) -> (expanded: string, skill_name: string, ok: bool) {
+	if len(input) < 2 || input[0] != '/' do return "", "", false
+	body := input[1:]
+	name := body
+	arg := ""
+	if sp := strings.index_any(body, " \t\n"); sp >= 0 {
+		name = body[:sp]
+		arg = strings.trim_space(body[sp + 1:])
+	}
+	if is_builtin_slash_cmd(fmt.tprintf("/%s", name)) do return "", "", false
+	skill, found := find_skill(skills, name)
+	if !found do return "", "", false
+
+	data, rerr := os.read_entire_file(skill.path, context.temp_allocator)
+	if rerr != nil do return "", "", false
+
+	request := len(arg) > 0 ? arg : "Apply this skill to the current task."
+	out := fmt.aprintf(
+		"<skill name=\"%s\" path=\"%s\">\n%s\n</skill>\n\nThe user explicitly invoked the `%s` skill. Follow its instructions above.\n\n%s",
+		skill.name, skill.path, strings.trim_space(string(data)), skill.name, request,
+		allocator = allocator,
+	)
+	return out, skill.name, true
+}
+
 // build_system_prompt combines cfg.system_prompt, discovered project instructions (AGENTS.md / CLAUDE.md),
 // and the discovered skills catalog.
 build_system_prompt :: proc(cfg: Config, skills: []Skill, allocator := context.allocator) -> string {
