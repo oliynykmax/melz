@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next 0.x version and create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git tag --points-at HEAD | grep -q '^v0\.'; then
+            echo "HEAD is already tagged for release; skipping."
+            exit 0
+          fi
+
+          LATEST=$(git tag -l 'v0.*' --sort=-v:refname | head -n1 || true)
+          if [ -z "$LATEST" ]; then
+            NEXT="v0.1.0"
+          else
+            MINOR=$(echo "$LATEST" | sed -E 's/^v0\.([0-9]+).*/\1/')
+            NEXT="v0.$((MINOR + 1)).0"
+          fi
+
+          echo "Releasing $NEXT for $GITHUB_SHA"
+          gh release create "$NEXT" \
+            --target "$GITHUB_SHA" \
+            --title "$NEXT" \
+            --generate-notes
