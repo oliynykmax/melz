@@ -268,13 +268,12 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 
 	case "/compact":
 		app_set_status(app, "compacting conversation…")
-		summary, err := compact_session(sess, api_key, cfg^, arg)
+		cr := compact_session(sess, api_key, cfg^, arg, context.temp_allocator)
 		app_clear_stream(app)
-		if len(err) > 0 {
-			renderer_commit(&app.renderer, fmt.tprintf("%s[compact error]%s %s", C_RED, C_RESET, err))
+		if len(cr.err) > 0 {
+			renderer_commit(&app.renderer, fmt.tprintf("%s[compact error]%s %s", C_RED, C_RESET, cr.err))
 		} else {
-			renderer_commit(&app.renderer, fmt.tprintf("%s[compacted #%d]%s\n%s",
-				C_GREEN, sess.usage.compactions, C_RESET, strings.trim_right(render_markdown(summary, context.temp_allocator), "\n")))
+			renderer_commit(&app.renderer, format_compact_banner(cr, renderer_term_width(), context.temp_allocator))
 		}
 
 	case "/subagent":

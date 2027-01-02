@@ -105,6 +105,32 @@ test_match_slash_commands :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_format_compact_banner :: proc(t: ^testing.T) {
+	testing.expect_value(t, fmt_tokens_compact(618, context.temp_allocator), "618")
+	testing.expect_value(t, fmt_tokens_compact(2700, context.temp_allocator), "2.7k")
+	testing.expect_value(t, fmt_tokens_compact(207700, context.temp_allocator), "207.7k")
+	testing.expect_value(t, fmt_tokens_compact(1_250_000, context.temp_allocator), "1.2M")
+
+	testing.expect_value(t, fmt_compact_duration(450 * time.Millisecond, context.temp_allocator), "0.5s")
+	testing.expect_value(t, fmt_compact_duration(22 * time.Second, context.temp_allocator), "22s")
+	testing.expect_value(t, fmt_compact_duration(125 * time.Second, context.temp_allocator), "2m05s")
+
+	banner := format_compact_banner(Compact_Result{
+		steps          = 276,
+		before_tokens  = 207700,
+		after_tokens   = 32900,
+		summary_tokens = 2700,
+		elapsed        = 22 * time.Second,
+		checkpoint     = 1,
+	}, 120, context.temp_allocator)
+	lines := strings.split_lines(banner, context.temp_allocator)
+	testing.expect_value(t, len(lines), 2)
+	testing.expect_value(t, visible_len(lines[0]), 120)
+	testing.expect(t, strings.contains(lines[0], " Conversation compacted "), "header title present")
+	testing.expect(t, strings.contains(lines[1], "276 steps summarized · context 207.7k → ~32.9k (2.7k summary) · took 22s"), "detail summary present")
+}
+
+@(test)
 test_generate_session_id_unique :: proc(t: ^testing.T) {
 	a := generate_session_id(context.temp_allocator)
 	b := generate_session_id(context.temp_allocator)

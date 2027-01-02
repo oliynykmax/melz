@@ -357,6 +357,90 @@ load_session :: proc(cfg: Config, id: string, allocator := context.allocator) ->
 	return sess, true
 }
 
+Compact_Result :: struct {
+	summary:        string,
+	steps:          int,
+	before_tokens:  int,
+	after_tokens:   int,
+	summary_tokens: int,
+	elapsed:        time.Duration,
+	checkpoint:     int,
+	err:            string,
+}
+
+fmt_tokens_compact :: proc(n: int, allocator := context.temp_allocator) -> string {
+	if n >= 1_000_000 {
+		return fmt.aprintf("%.1fM", f64(n) / 1_000_000.0, allocator = allocator)
+	}
+	if n >= 1_000 {
+		return fmt.aprintf("%.1fk", f64(n) / 1_000.0, allocator = allocator)
+	}
+	return fmt.aprintf("%d", n, allocator = allocator)
+}
+
+fmt_compact_duration :: proc(d: time.Duration, allocator := context.temp_allocator) -> string {
+	secs := time.duration_seconds(d)
+	if secs < 0 do secs = 0
+	if secs < 1.0 {
+		return fmt.aprintf("%.1fs", secs, allocator = allocator)
+	}
+	total_s := int(secs + 0.5)
+	if total_s < 60 {
+		return fmt.aprintf("%ds", total_s, allocator = allocator)
+	}
+	mins := total_s / 60
+	rem_s := total_s % 60
+	if rem_s == 0 {
+		return fmt.aprintf("%dm", mins, allocator = allocator)
+	}
+	return fmt.aprintf("%dm%02ds", mins, rem_s, allocator = allocator)
+}
+
+format_compact_banner :: proc(r: Compact_Result, width: int, allocator := context.temp_allocator) -> string {
+	w := width
+	if w < 40 do w = 40
+
+	title := " Conversation compacted "
+	title_w := visible_len(title)
+	b := strings.builder_make(allocator)
+
+	if w > title_w {
+		rem := w - title_w
+		left := rem / 2
+		right := rem - left
+		strings.write_string(&b, C_DIM)
+		for _ in 0 ..< left do strings.write_string(&b, "─")
+		strings.write_string(&b, C_RESET)
+		strings.write_string(&b, title)
+		strings.write_string(&b, C_DIM)
+		for _ in 0 ..< right do strings.write_string(&b, "─")
+		strings.write_string(&b, C_RESET)
+	} else {
+		strings.write_string(&b, strings.trim_space(title))
+	}
+
+	step_word := r.steps == 1 ? "step" : "steps"
+	detail := fmt.tprintf(
+		"%d %s summarized · context %s → ~%s (%s summary) · took %s",
+		r.steps,
+		step_word,
+		fmt_tokens_compact(r.before_tokens),
+		fmt_tokens_compact(r.after_tokens),
+		fmt_tokens_compact(r.summary_tokens),
+		fmt_compact_duration(r.elapsed),
+	)
+	detail_w := visible_len(detail)
+	strings.write_byte(&b, '\n')
+	if w > detail_w {
+		pad := (w - detail_w) / 2
+		for _ in 0 ..< pad do strings.write_byte(&b, ' ')
+	}
+	strings.write_string(&b, C_DIM)
+	strings.write_string(&b, detail)
+	strings.write_string(&b, C_RESET)
+	return strings.to_string(b)
+}
+
 // compact_session summarizes the conversation into a `user`-role handoff checkpoint,
 // archives the pre-compaction snapshot in sessions/archive/, and handles trailing tool results safely.
 compact_session :: proc(
@@ -365,11 +449,12 @@ compact_session :: proc(
 	cfg: Config,
 	focus: string,
 	allocator := context.allocator,
-) -> (summary: string, err_msg: string) {
+) -> Compact_Result {
 	if len(sess.messages) <= 2 {
-		return "", strings.clone("Nothing to compact yet.", allocator)
+		return Compact_Result{err = strings.clone("Nothing to compact yet.", allocator)}
 	}
 
+	before_tokens := sess.usage.last_prompt_tokens
 	compact_msgs := make([dynamic]Message, 0, len(sess.messages) + 1, context.temp_allocator)
 	for m in sess.messages {
 		append(&compact_msgs, m)
@@ -389,9 +474,14 @@ compact_session :: proc(
 	}
 	append(&compact_msgs, Message{role = "user", content = prompt})
 
+	start := time.now()
 	res := call_deepseek(api_key, sess.model, "low", compact_msgs[:], false, allocator = context.temp_allocator)
+	elapsed := time.since(start)
 	if len(res.err) > 0 {
-		return "", strings.clone(res.err, allocator)
+		return Compact_Result{err = strings.clone(res.err, allocator)}
+	}
+	if before_tokens <= 0 {
+		before_tokens = res.usage.prompt_tokens > 0 ? res.usage.prompt_tokens : estimate_session_tokens(sess)
 	}
 	record_usage(sess, res.usage)
 
@@ -418,16 +508,28 @@ compact_session :: proc(
 		sess.usage.compactions,
 		old_count,
 		res.message.content,
-		allocator = allocator,
+		allocator = context.allocator,
 	)
 	append(&sess.messages, Message{
-		role    = strings.clone("user", allocator),
+		role    = strings.clone("user", context.allocator),
 		content = handoff,
 	})
 
 	sess.usage.last_prompt_tokens = estimate_session_tokens(sess)
+	after_tokens := sess.usage.last_prompt_tokens
+	summary_tokens := (len(res.message.content) + 3) / 4
+	if len(res.message.content) > 0 && summary_tokens == 0 do summary_tokens = 1
+
 	save_session(sess, cfg)
-	return strings.clone(res.message.content, allocator), ""
+	return Compact_Result{
+		summary        = strings.clone(res.message.content, allocator),
+		steps          = old_count,
+		before_tokens  = before_tokens,
+		after_tokens   = after_tokens,
+		summary_tokens = summary_tokens,
+		elapsed        = elapsed,
+		checkpoint     = sess.usage.compactions,
+	}
 }
 
 maybe_auto_compact :: proc(sess: ^Session, api_key: string, cfg: Config, on_log: Log_Proc = nil, userdata: rawptr = nil) {
@@ -442,12 +544,12 @@ maybe_auto_compact :: proc(sess: ^Session, api_key: string, cfg: Config, on_log:
 		on_log(fmt.tprintf("%s[auto-compact]%s Context reached %d%% (%d / %d tokens) — compacting...",
 			C_YELLOW, C_RESET, pct, sess.usage.last_prompt_tokens, cfg.max_context_tokens), userdata)
 	}
-	_, err := compact_session(sess, api_key, cfg, "")
+	cr := compact_session(sess, api_key, cfg, "", context.temp_allocator)
 	if on_log != nil {
-		if len(err) > 0 {
-			on_log(fmt.tprintf("%s[auto-compact failed]%s %s", C_RED, C_RESET, err), userdata)
+		if len(cr.err) > 0 {
+			on_log(fmt.tprintf("%s[auto-compact failed]%s %s", C_RED, C_RESET, cr.err), userdata)
 		} else {
-			on_log(fmt.tprintf("%s[auto-compact]%s Done (checkpoint #%d).", C_GREEN, C_RESET, sess.usage.compactions), userdata)
+			on_log(format_compact_banner(cr, renderer_term_width(), context.temp_allocator), userdata)
 		}
 	}
 }
