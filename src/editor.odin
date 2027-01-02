@@ -514,6 +514,27 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			case 0x0c:
 				clear_screen = true
 
+			case 0x10: // Ctrl+P -> detach to project launcher (keeps daemon turn running!)
+				sync.mutex_lock(&iq.mu)
+				busy := iq.busy
+				sync.mutex_unlock(&iq.mu)
+				if busy {
+					if len(app.daemon_sock) > 0 {
+						app.want_projects = true
+						set_turn_detached(true)
+						return
+					}
+					renderer_commit(&app.renderer, fmt.tprintf("%s[detach]%s Start the background daemon (%smelz service start%s) to switch projects while a turn is running.",
+						C_YELLOW, C_RESET, C_CYAN, C_RESET))
+				} else {
+					app.want_projects = true
+					sync.mutex_lock(&iq.mu)
+					iq.eof = true
+					sync.cond_signal(&iq.cond)
+					sync.mutex_unlock(&iq.mu)
+					return
+				}
+
 			case 0x09: // Tab -> complete highlighted slash command
 				matches := match_slash_commands(string(ed.buf[:]), context.temp_allocator)
 				if len(matches) > 0 {

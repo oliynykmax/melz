@@ -26,7 +26,8 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/skills",   "",                  "List discovered SKILL.md skills",              false},
 	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
 	{"/resume",   "[id]",              "Resume latest or matching session",            true},
-	{"/projects", "",                  "Open project tile launcher",                   false},
+	{"/projects", "",                  "Open project tile launcher (Ctrl+P)",          false},
+	{"/peers",    "",                  "List active background daemon sessions",       false},
 	{"/effort",   "[none|low|med|hi]", "Cycle or set reasoning effort (Shift+Tab)",       true},
 	{"/model",    "<name>",            "Switch active model",                          true},
 	{"/doctor",   "",                  "Run environment & MCP health check",           false},
@@ -371,6 +372,22 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 		save_session(sess, cfg^)
 		app.want_projects = true
 		return true
+
+	case "/peers":
+		if len(app.daemon_sock) == 0 {
+			renderer_commit(&app.renderer, "Not connected to daemon (start with: melz service start).")
+		} else if items, ok := daemon_list_active(app.daemon_sock, context.temp_allocator); !ok || len(items) == 0 {
+			renderer_commit(&app.renderer, "No active sessions on daemon.")
+		} else {
+			b := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&b, "%sActive Daemon Sessions (%d):%s", C_BOLD, len(items), C_RESET)
+			for s in items {
+				st := s.busy ? fmt.tprintf("%srunning%s", C_GREEN, C_RESET) : fmt.tprintf("%sidle%s", C_DIM, C_RESET)
+				me := s.id == sess.id ? " (this)" : ""
+				fmt.sbprintf(&b, "\n  %-18s %s%s  %s  (%d msgs)", s.id, me, len(s.project_path) > 0 ? fmt.tprintf(" [%s]", compact_home_path(s.project_path)) : "", st, s.msg_count)
+			}
+			renderer_commit(&app.renderer, strings.to_string(b))
+		}
 
 	case "/clear", "/new":
 		sys_prompt := build_system_prompt(cfg^, app.skills)

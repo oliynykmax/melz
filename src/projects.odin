@@ -15,6 +15,8 @@ Project :: struct {
 	last_session_id: string,
 	last_opened:     i64,
 	git_badge:       string, // transient display cache (not persisted)
+	running:         bool,   // true when a background turn is active on daemon
+	run_status:      string, // transient daemon status string
 }
 
 Project_Choice_Kind :: enum {
@@ -226,12 +228,14 @@ Tile_Card :: struct {
 build_tile_cards :: proc(projects: []Project, now_s: i64, allocator := context.temp_allocator) -> []Tile_Card {
 	cards := make([dynamic]Tile_Card, 0, len(projects) + 2, allocator)
 	for p, i in projects {
-		dot := len(p.last_session_id) > 0 ? "●" : "○"
-		l1 := fmt.aprintf("%s %s", dot, p.name, allocator = allocator)
+		dot := p.running ? "●" : (len(p.last_session_id) > 0 ? "●" : "○")
+		l1 := p.running ? fmt.aprintf("%s %s · running", dot, p.name, allocator = allocator) : fmt.aprintf("%s %s", dot, p.name, allocator = allocator)
 		l2 := compact_home_path(p.path, allocator)
-		l3 := len(p.git_badge) > 0 ? p.git_badge : "folder"
+		l3 := p.running && len(p.run_status) > 0 ? p.run_status : (len(p.git_badge) > 0 ? p.git_badge : "folder")
 		l4: string
-		if len(p.last_session_id) > 0 {
+		if p.running {
+			l4 = fmt.aprintf("live · Enter to attach", allocator = allocator)
+		} else if len(p.last_session_id) > 0 {
 			l4 = fmt.aprintf("%s · %s", p.last_session_id, fmt_relative_time(p.last_opened, now_s, context.temp_allocator), allocator = allocator)
 		} else {
 			l4 = fmt.aprintf("new · %s", fmt_relative_time(p.last_opened, now_s, context.temp_allocator), allocator = allocator)
@@ -243,7 +247,7 @@ build_tile_cards :: proc(projects: []Project, now_s: i64, allocator := context.t
 			line2    = l2,
 			line3    = l3,
 			line4    = l4,
-			accent   = C_CYAN,
+			accent   = p.running ? C_GREEN : C_CYAN,
 		})
 	}
 
@@ -459,6 +463,17 @@ run_project_launcher :: proc(cfg: Config) -> Project_Choice {
 	projects := load_projects(context.allocator)
 	for &p in projects {
 		p.git_badge = git_badge_for_dir(p.path, context.allocator)
+	}
+	if active, ok_a := daemon_list_active(daemon_socket_path(context.temp_allocator), context.temp_allocator); ok_a {
+		for &p in projects {
+			for a in active {
+				if a.busy && ((len(p.last_session_id) > 0 && a.id == p.last_session_id) || (len(a.project_path) > 0 && a.project_path == p.path)) {
+					p.running = true
+					p.run_status = strings.clone(a.status, context.allocator)
+					if len(p.last_session_id) == 0 do p.last_session_id = strings.clone(a.id, context.allocator)
+				}
+			}
+		}
 	}
 
 	raw_st := term_enable_raw()

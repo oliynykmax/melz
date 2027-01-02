@@ -392,7 +392,7 @@ tui_rerender :: proc(app: ^Tui_App) {
 			fmt.sbprintf(&status_b, " · %s", git_s)
 		}
 		if len(app.daemon_sock) > 0 {
-			strings.write_string(&status_b, " · daemon")
+			strings.write_string(&status_b, " · daemon · Ctrl+P projects")
 		}
 		if pending_n > 0 {
 			fmt.sbprintf(&status_b, " · queued %d", pending_n)
@@ -678,11 +678,37 @@ tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
 	}
 	handled := false
 	if len(app.daemon_sock) > 0 {
-		_, handled = daemon_run_turn(app.daemon_sock, app.sess, app.cfg^, user_input, true, hooks)
+		_, handled = daemon_run_turn(app.daemon_sock, app.sess, app.cfg^, user_input, true, hooks, app.project_path)
 	}
 	if !handled {
 		_ = run_agent_turn(app.sess, api_key, app.cfg^, user_input, true, hooks)
 	}
+}
+
+tui_attach_turn :: proc(app: ^Tui_App) {
+	if len(app.daemon_sock) == 0 do return
+	sync.mutex_lock(&app.ui_mu)
+	app.busy_started_at = time.now()
+	sync.mutex_unlock(&app.ui_mu)
+	iq_set_busy(app.iq, true)
+	defer {
+		tui_flush_tool_streak(app)
+		iq_set_busy(app.iq, false)
+		tui_refresh_git(app)
+		tui_rerender(app)
+	}
+
+	_ = daemon_attach(app.daemon_sock, app.sess, Turn_Hooks{
+		userdata         = app,
+		on_delta         = tui_delta_cb,
+		on_status        = tui_status_cb,
+		on_clear_stream  = tui_clear_stream_cb,
+		on_log           = tui_log_cb,
+		on_assistant_msg = tui_assistant_cb,
+		on_tool_start    = tui_tool_start_cb,
+		on_tool_end      = tui_tool_end_cb,
+		drain_steer      = tui_drain_steer_cb,
+	})
 }
 
 extract_tool_label :: proc(tc: Tool_Call) -> string {
@@ -878,12 +904,30 @@ run_tui :: proc(
 		_ = thread.create_and_start_with_poly_data(app, piped_stdin_reader_proc, self_cleanup = true)
 	}
 
+	// If re-entering a session that is actively running in the background daemon, attach to its live stream!
+	if len(app.daemon_sock) > 0 {
+		if active, ok_a := daemon_list_active(app.daemon_sock, context.temp_allocator); ok_a {
+			for a in active {
+				if a.id == app.sess.id && a.busy {
+					renderer_commit(&app.renderer, fmt.tprintf("%s[attached]%s Live background turn in progress (Ctrl+P to detach)…", C_CYAN, C_RESET))
+					tui_attach_turn(app)
+					if app.want_projects {
+						set_turn_detached(false)
+						return true
+					}
+					break
+				}
+			}
+		}
+	}
+
 	for {
 		free_all(context.temp_allocator)
 
 		line, from_queue, ok := iq_pop_next(iq)
 		if !ok {
 			save_session(sess, cfg^)
+			if app.want_projects do return true
 			renderer_finish(&app.renderer, fmt.tprintf("%sSaved session %s. Bye!%s", C_DIM, sess.id, C_RESET))
 			return false
 		}
@@ -909,5 +953,9 @@ run_tui :: proc(
 		}
 
 		tui_run_turn(app, api_key, line)
+		if app.want_projects {
+			set_turn_detached(false)
+			return true
+		}
 	}
 }

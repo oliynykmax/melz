@@ -159,6 +159,7 @@ parse_skill_frontmatter :: proc(text: string, fallback_name: string) -> (name: s
 build_system_prompt :: proc(cfg: Config, skills: []Skill, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_string(&b, cfg.system_prompt)
+	strings.write_string(&b, "\n\n## Peer Sessions\nWhen running under the melz daemon, you can inspect or message other active project sessions via bash: `melz peer list` and `melz peer send <session-id-or-project> <message>` (steers running sessions mid-turn or wakes idle sessions).\n")
 
 	docs := discover_project_instructions(context.temp_allocator)
 	if len(docs) > 0 {

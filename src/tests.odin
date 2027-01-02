@@ -1,5 +1,6 @@
 package main
 
+import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -326,4 +327,65 @@ test_project_launcher_render_and_helpers :: proc(t: ^testing.T) {
 	add_screen := render_project_screen(projs, 2, 100, "deepseek-flash", true, "~/work/new-app", "", 1120, context.temp_allocator)
 	testing.expect(t, strings.contains(add_screen, "New project path"), "inline path modal rendered")
 	testing.expect(t, strings.contains(add_screen, "~/work/new-app"), "typed path shown in modal")
+
+	running_projs := []Project{
+		{name = "melz", path = "/home/dev/work/melz", last_session_id = "rust-cliff-42c7", running = true, run_status = "bash: odin test"},
+	}
+	rscreen := render_project_screen(running_projs, 0, 100, "deepseek-flash", false, "", "", 1120, context.temp_allocator)
+	testing.expect(t, strings.contains(rscreen, "melz · running"), "running project badge rendered")
+	testing.expect(t, strings.contains(rscreen, "Enter to attach"), "attach hint rendered")
+}
+
+@(test)
+test_daemon_peer_send_and_list_active :: proc(t: ^testing.T) {
+	sock := fmt.tprintf("/tmp/melz-peer-%d.sock", time.to_unix_nanoseconds(time.now()))
+	defer _ = os.remove(sock)
+
+	lfd, ok_l := daemon_start_listener(sock)
+	testing.expect(t, ok_l, "listener should bind")
+	if !ok_l do return
+
+	ds := new(Daemon_Session)
+	ds.sess = Session{id = "alpha-wolf-0101", model = "deepseek-flash", effort = "medium"}
+	ds.project_path = "/home/dev/work/alpha"
+	ds.busy = true
+	ds.status_text = "bash: cargo test"
+	ds.steer_queue = make([dynamic]string)
+	ds.subscribers = make([dynamic]c.int)
+	defer {
+		delete(ds.steer_queue)
+		delete(ds.subscribers)
+		free(ds)
+	}
+
+	d := Daemon_State{
+		cfg        = default_config(context.temp_allocator),
+		sock_path  = sock,
+		listen_fd  = lfd,
+		started_at = time.now(),
+		sessions   = make(map[string]^Daemon_Session, 4, context.temp_allocator),
+	}
+	d.sessions[ds.sess.id] = ds
+
+	srv := thread.create_and_start_with_poly_data(&d, daemon_serve_loop)
+	defer {
+		_ = daemon_shutdown(sock)
+		if srv != nil {
+			thread.join(srv)
+			thread.destroy(srv)
+		}
+	}
+
+	active, ok_list := daemon_list_active(sock, context.temp_allocator)
+	testing.expect(t, ok_list, "list_active should succeed")
+	testing.expect_value(t, len(active), 1)
+	testing.expect_value(t, active[0].id, "alpha-wolf-0101")
+	testing.expect(t, active[0].busy, "session should report busy")
+
+	delivered, tid, err := daemon_peer_send(sock, "beta-fox-0202", "alpha", "hello from beta", context.temp_allocator)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, delivered, "steered")
+	testing.expect_value(t, tid, "alpha-wolf-0101")
+	testing.expect_value(t, len(ds.steer_queue), 1)
+	testing.expect(t, strings.contains(ds.steer_queue[0], "hello from beta"), "peer message should be queued as steer")
 }

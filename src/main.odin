@@ -18,6 +18,7 @@ print_cli_help :: proc() {
 	fmt.println("  melz serve [--socket <path>]      Run persistent background daemon (Unix socket)")
 	fmt.println("  melz service <install|uninstall|start|stop|restart|status>")
 	fmt.println("                                    Manage melz user service & background daemon")
+	fmt.println("  melz peer <list|send>             List or message other running daemon sessions")
 	fmt.println("  melz mcp <list|tools|call|...>    Query configured stdio MCP servers")
 	fmt.println("  melz subagent <spawn|send|...>    Manage persistent multi-turn subagents")
 	fmt.println("  melz -p [prompt] [--json]         Headless single-shot (also reads piped stdin)")
@@ -74,6 +75,9 @@ main :: proc() {
 			return
 		case "service":
 			cmd_service(args[1:])
+			return
+		case "peer":
+			cmd_peer(args[1:])
 			return
 		case "mcp":
 			cfg := load_config()

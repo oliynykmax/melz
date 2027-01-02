@@ -4,6 +4,7 @@ import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -53,6 +54,8 @@ foreign libc {
 	c_write :: proc(fd: c.int, buf: rawptr, count: c.size_t) -> c.ssize_t ---
 	@(link_name = "close")
 	c_close :: proc(fd: c.int) -> c.int ---
+	@(link_name = "shutdown")
+	c_shutdown :: proc(fd: c.int, how: c.int) -> c.int ---
 	@(link_name = "chmod")
 	c_chmod :: proc(path: cstring, mode: u32) -> c.int ---
 	@(link_name = "getpid")
@@ -155,10 +158,14 @@ unix_read_line :: proc(fd: c.int, allocator := context.temp_allocator) -> (strin
 }
 
 Daemon_Session :: struct {
-	mu:          sync.Mutex,
-	sess:        Session,
-	busy:        bool,
-	steer_queue: [dynamic]string,
+	mu:           sync.Mutex,
+	sess:         Session,
+	project_path: string,
+	status_text:  string,
+	busy:         bool,
+	steer_queue:  [dynamic]string,
+	sub_mu:       sync.Mutex,
+	subscribers:  [dynamic]c.int,
 }
 
 Daemon_State :: struct {
@@ -174,7 +181,7 @@ Daemon_State :: struct {
 }
 
 @(private = "file")
-daemon_get_or_load_session :: proc(d: ^Daemon_State, id: string, model: string, effort: string) -> ^Daemon_Session {
+daemon_get_or_load_session :: proc(d: ^Daemon_State, id: string, model: string, effort: string, project_path: string = "") -> ^Daemon_Session {
 	sync.mutex_lock(&d.mu)
 	defer sync.mutex_unlock(&d.mu)
 
@@ -182,6 +189,7 @@ daemon_get_or_load_session :: proc(d: ^Daemon_State, id: string, model: string, 
 		if ds, ok := d.sessions[id]; ok {
 			if len(model) > 0 do ds.sess.model = strings.clone(model)
 			if len(effort) > 0 do ds.sess.effort = strings.clone(effort)
+			if len(project_path) > 0 do ds.project_path = strings.clone(project_path)
 			return ds
 		}
 		if loaded, ok := load_session(d.cfg, id); ok {
@@ -189,7 +197,9 @@ daemon_get_or_load_session :: proc(d: ^Daemon_State, id: string, model: string, 
 			ds.sess = loaded
 			if len(model) > 0 do ds.sess.model = strings.clone(model)
 			if len(effort) > 0 do ds.sess.effort = strings.clone(effort)
+			if len(project_path) > 0 do ds.project_path = strings.clone(project_path)
 			ds.steer_queue = make([dynamic]string)
+			ds.subscribers = make([dynamic]c.int)
 			d.sessions[ds.sess.id] = ds
 			return ds
 		}
@@ -200,27 +210,83 @@ daemon_get_or_load_session :: proc(d: ^Daemon_State, id: string, model: string, 
 	ds.sess = new_session(d.cfg, sys_prompt)
 	if len(model) > 0 do ds.sess.model = strings.clone(model)
 	if len(effort) > 0 do ds.sess.effort = strings.clone(effort)
+	if len(project_path) > 0 do ds.project_path = strings.clone(project_path)
 	ds.steer_queue = make([dynamic]string)
+	ds.subscribers = make([dynamic]c.int)
 	d.sessions[ds.sess.id] = ds
 	return ds
 }
 
 @(private = "file")
+daemon_find_peer_session :: proc(d: ^Daemon_State, target: string, exclude_id: string) -> ^Daemon_Session {
+	t := strings.to_lower(strings.trim_space(target), context.temp_allocator)
+	if len(t) == 0 do return nil
+
+	sync.mutex_lock(&d.mu)
+	defer sync.mutex_unlock(&d.mu)
+
+	// 1. Exact session ID match
+	if ds, ok := d.sessions[target]; ok do return ds
+
+	// 2. Prefix match on session ID or exact match on project folder basename
+	for id, ds in d.sessions {
+		if id == exclude_id do continue
+		if strings.has_prefix(strings.to_lower(id, context.temp_allocator), t) {
+			return ds
+		}
+		if len(ds.project_path) > 0 {
+			base := strings.to_lower(filepath.base(ds.project_path), context.temp_allocator)
+			if base == t || strings.has_prefix(base, t) {
+				return ds
+			}
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+daemon_add_subscriber :: proc(ds: ^Daemon_Session, fd: c.int) {
+	if fd < 0 do return
+	sync.mutex_lock(&ds.sub_mu)
+	append(&ds.subscribers, fd)
+	sync.mutex_unlock(&ds.sub_mu)
+}
+
+@(private = "file")
+daemon_broadcast :: proc(ds: ^Daemon_Session, line: string) {
+	sync.mutex_lock(&ds.sub_mu)
+	defer sync.mutex_unlock(&ds.sub_mu)
+	i := 0
+	for i < len(ds.subscribers) {
+		fd := ds.subscribers[i]
+		if !unix_write_line(fd, line) {
+			c_close(fd)
+			ordered_remove(&ds.subscribers, i)
+			continue
+		}
+		i += 1
+	}
+}
+
+@(private = "file")
+daemon_close_all_subscribers :: proc(ds: ^Daemon_Session) {
+	sync.mutex_lock(&ds.sub_mu)
+	defer sync.mutex_unlock(&ds.sub_mu)
+	for fd in ds.subscribers {
+		c_close(fd)
+	}
+	clear(&ds.subscribers)
+}
+
+@(private = "file")
 Daemon_Stream_Ctx :: struct {
-	fd:        c.int,
-	fd_mu:     sync.Mutex,
-	fd_closed: bool,
-	ds:        ^Daemon_Session,
+	ds: ^Daemon_Session,
 }
 
 @(private = "file")
 daemon_emit :: proc(ctx: ^Daemon_Stream_Ctx, line: string) {
-	sync.mutex_lock(&ctx.fd_mu)
-	defer sync.mutex_unlock(&ctx.fd_mu)
-	if ctx.fd_closed do return
-	if !unix_write_line(ctx.fd, line) {
-		ctx.fd_closed = true
-	}
+	if ctx == nil || ctx.ds == nil do return
+	daemon_broadcast(ctx.ds, line)
 }
 
 @(private = "file")
@@ -239,12 +305,106 @@ daemon_delta_cb :: proc(kind: Stream_Delta_Kind, text: string, ud: rawptr) {
 @(private = "file")
 daemon_status_cb :: proc(msg: string, ud: rawptr) {
 	ctx := cast(^Daemon_Stream_Ctx)ud
-	if ctx == nil do return
+	if ctx == nil || ctx.ds == nil do return
+	sync.mutex_lock(&ctx.ds.mu)
+	ctx.ds.status_text = strings.clone(msg)
+	sync.mutex_unlock(&ctx.ds.mu)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"type":"status","text":`)
 	write_json_string(&b, msg)
 	strings.write_byte(&b, '}')
 	daemon_emit(ctx, strings.to_string(b))
+}
+
+@(private = "file")
+Daemon_Turn_Task :: struct {
+	d:     ^Daemon_State,
+	ds:    ^Daemon_Session,
+	input: string,
+	save:  bool,
+}
+
+@(private = "file")
+daemon_turn_worker :: proc(task: ^Daemon_Turn_Task) {
+	defer free_all(context.temp_allocator)
+	defer {
+		delete(task.input)
+		free(task)
+	}
+	d := task.d
+	ds := task.ds
+
+	defer {
+		sync.mutex_lock(&ds.mu)
+		ds.busy = false
+		ds.status_text = ""
+		sync.mutex_unlock(&ds.mu)
+		daemon_close_all_subscribers(ds)
+	}
+
+	_ = os.set_env("MELZ_SESSION_ID", ds.sess.id)
+
+	sctx := Daemon_Stream_Ctx{ds = ds}
+	res := run_agent_turn(&ds.sess, d.api_key, d.cfg, task.input, task.save, Turn_Hooks{
+		userdata         = &sctx,
+		on_delta         = daemon_delta_cb,
+		on_status        = daemon_status_cb,
+		on_clear_stream  = daemon_clear_stream_cb,
+		on_log           = daemon_log_cb,
+		on_assistant_msg = daemon_assistant_cb,
+		on_tool_start    = daemon_tool_start_cb,
+		on_tool_end      = daemon_tool_end_cb,
+		drain_steer      = daemon_drain_steer_cb,
+	})
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"type":"done","ok":%v,"cancelled":%v,"session_id":`, res.ok, res.cancelled)
+	write_json_string(&b, ds.sess.id)
+	strings.write_string(&b, `,"content":`)
+	write_json_string(&b, res.content)
+	strings.write_string(&b, `,"err":`)
+	write_json_string(&b, res.err)
+	fmt.sbprintf(
+		&b,
+		`,"usage":{{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d,"cost_usd":%.6f}},"session_usage":`,
+		res.usage.prompt_tokens, res.usage.completion_tokens, res.usage.total_tokens, res.usage.cost_usd,
+	)
+	write_session_usage_json(&b, ds.sess.usage)
+	strings.write_byte(&b, '}')
+	daemon_broadcast(ds, strings.to_string(b))
+}
+
+@(private = "file")
+daemon_spawn_turn :: proc(d: ^Daemon_State, ds: ^Daemon_Session, input: string, save: bool, initial_fd: c.int) -> bool {
+	sync.mutex_lock(&ds.mu)
+	if ds.busy {
+		sync.mutex_unlock(&ds.mu)
+		return false
+	}
+	ds.busy = true
+	ds.status_text = fmt.aprintf("%s…", ds.sess.model)
+	sync.mutex_unlock(&ds.mu)
+
+	if initial_fd >= 0 {
+		daemon_add_subscriber(ds, initial_fd)
+	}
+
+	tt := new(Daemon_Turn_Task)
+	tt.d = d
+	tt.ds = ds
+	tt.input = strings.clone(input)
+	tt.save = save
+	t := thread.create_and_start_with_poly_data(tt, daemon_turn_worker, self_cleanup = true)
+	if t == nil {
+		sync.mutex_lock(&ds.mu)
+		ds.busy = false
+		sync.mutex_unlock(&ds.mu)
+		daemon_close_all_subscribers(ds)
+		delete(tt.input)
+		free(tt)
+		return false
+	}
+	return true
 }
 
 @(private = "file")
@@ -355,7 +515,8 @@ daemon_handle_client :: proc(task: ^Client_Conn_Task) {
 	defer free(task)
 	fd := task.fd
 	d := task.d
-	defer c_close(fd)
+	keep_open := false
+	defer if !keep_open do c_close(fd)
 
 	line, ok := unix_read_line(fd, context.temp_allocator)
 	if !ok || len(line) == 0 do return
@@ -391,13 +552,17 @@ daemon_handle_client :: proc(task: ^Client_Conn_Task) {
 		d.stopping = true
 		lfd := d.listen_fd
 		sync.mutex_unlock(&d.mu)
-		if lfd >= 0 do c_close(lfd)
+		if lfd >= 0 {
+			_ = c_shutdown(lfd, 2)
+			c_close(lfd)
+		}
 
 	case "session_new", "session_load":
 		sid, _ := json_str(obj, "id")
 		model, _ := json_str(obj, "model")
 		effort, _ := json_str(obj, "effort")
-		ds := daemon_get_or_load_session(d, op == "session_load" ? sid : "", model, effort)
+		proj, _ := json_str(obj, "project_path")
+		ds := daemon_get_or_load_session(d, op == "session_load" ? sid : "", model, effort, proj)
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"type":"session","id":`)
 		write_json_string(&b, ds.sess.id)
@@ -409,6 +574,108 @@ daemon_handle_client :: proc(task: ^Client_Conn_Task) {
 		write_session_usage_json(&b, ds.sess.usage)
 		strings.write_byte(&b, '}')
 		_ = unix_write_line(fd, strings.to_string(b))
+
+	case "list_active":
+		sync.mutex_lock(&d.mu)
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"sessions","sessions":[`)
+		first := true
+		for _, ds in d.sessions {
+			if !first do strings.write_byte(&b, ',')
+			first = false
+			sync.mutex_lock(&ds.mu)
+			busy := ds.busy
+			st := ds.status_text
+			proj := ds.project_path
+			mc := len(ds.sess.messages)
+			sync.mutex_unlock(&ds.mu)
+			strings.write_string(&b, `{"id":`)
+			write_json_string(&b, ds.sess.id)
+			strings.write_string(&b, `,"project_path":`)
+			write_json_string(&b, proj)
+			fmt.sbprintf(&b, `,"busy":%v,"msg_count":%d,"status":`, busy, mc)
+			write_json_string(&b, st)
+			strings.write_byte(&b, '}')
+		}
+		sync.mutex_unlock(&d.mu)
+		strings.write_string(&b, `]}`)
+		_ = unix_write_line(fd, strings.to_string(b))
+
+	case "attach":
+		sid, _ := json_str(obj, "session_id")
+		sync.mutex_lock(&d.mu)
+		ds, exists := d.sessions[sid]
+		sync.mutex_unlock(&d.mu)
+		if !exists {
+			_ = unix_write_line(fd, `{"type":"idle"}`)
+			return
+		}
+		sync.mutex_lock(&ds.mu)
+		is_busy := ds.busy
+		st := ds.status_text
+		sync.mutex_unlock(&ds.mu)
+		if !is_busy {
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, `{"type":"idle","session_usage":`)
+			write_session_usage_json(&b, ds.sess.usage)
+			strings.write_byte(&b, '}')
+			_ = unix_write_line(fd, strings.to_string(b))
+			return
+		}
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"status","text":`)
+		write_json_string(&b, len(st) > 0 ? st : "running in background…")
+		strings.write_byte(&b, '}')
+		_ = unix_write_line(fd, strings.to_string(b))
+		daemon_add_subscriber(ds, fd)
+		keep_open = true
+
+	case "peer_send":
+		from_id, _ := json_str(obj, "from")
+		target, _ := json_str(obj, "target")
+		msg, _ := json_str(obj, "message")
+		if len(target) == 0 || len(msg) == 0 {
+			_ = unix_write_line(fd, `{"type":"error","error":"target and message required"}`)
+			return
+		}
+		ds := daemon_find_peer_session(d, target, from_id)
+		if ds == nil {
+			_ = unix_write_line(fd, `{"type":"error","error":"target session not found on daemon"}`)
+			return
+		}
+		from_label := len(from_id) > 0 ? from_id : "peer"
+		peer_msg := fmt.tprintf("[Message from peer session %s]: %s", from_label, msg)
+
+		sync.mutex_lock(&ds.mu)
+		is_busy := ds.busy
+		if is_busy {
+			append(&ds.steer_queue, strings.clone(peer_msg))
+		}
+		sync.mutex_unlock(&ds.mu)
+
+		if is_busy {
+			log_b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&log_b, `{"type":"log","text":`)
+			write_json_string(&log_b, fmt.tprintf("%s[peer ← %s]%s %s", C_MAGENTA, from_label, C_RESET, msg))
+			strings.write_byte(&log_b, '}')
+			daemon_broadcast(ds, strings.to_string(log_b))
+
+			rb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&rb, `{"type":"ok","delivered":"steered","target_id":`)
+			write_json_string(&rb, ds.sess.id)
+			strings.write_byte(&rb, '}')
+			_ = unix_write_line(fd, strings.to_string(rb))
+		} else {
+			if daemon_spawn_turn(d, ds, peer_msg, true, -1) {
+				rb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&rb, `{"type":"ok","delivered":"woken","target_id":`)
+				write_json_string(&rb, ds.sess.id)
+				strings.write_byte(&rb, '}')
+				_ = unix_write_line(fd, strings.to_string(rb))
+			} else {
+				_ = unix_write_line(fd, `{"type":"error","error":"could not wake peer session"}`)
+			}
+		}
 
 	case "steer":
 		sid, _ := json_str(obj, "session_id")
@@ -456,51 +723,15 @@ daemon_handle_client :: proc(task: ^Client_Conn_Task) {
 		input, _ := json_str(obj, "input")
 		model, _ := json_str(obj, "model")
 		effort, _ := json_str(obj, "effort")
+		proj, _ := json_str(obj, "project_path")
 		save := json_bool(obj, "save", true)
-		ds := daemon_get_or_load_session(d, sid, model, effort)
+		ds := daemon_get_or_load_session(d, sid, model, effort, proj)
 
-		sync.mutex_lock(&ds.mu)
-		if ds.busy {
-			sync.mutex_unlock(&ds.mu)
+		if !daemon_spawn_turn(d, ds, input, save, fd) {
 			_ = unix_write_line(fd, `{"type":"error","error":"session is already running a turn"}`)
 			return
 		}
-		ds.busy = true
-		sync.mutex_unlock(&ds.mu)
-		defer {
-			sync.mutex_lock(&ds.mu)
-			ds.busy = false
-			sync.mutex_unlock(&ds.mu)
-		}
-
-		sctx := Daemon_Stream_Ctx{fd = fd, ds = ds}
-		res := run_agent_turn(&ds.sess, d.api_key, d.cfg, input, save, Turn_Hooks{
-			userdata         = &sctx,
-			on_delta         = daemon_delta_cb,
-			on_status        = daemon_status_cb,
-			on_clear_stream  = daemon_clear_stream_cb,
-			on_log           = daemon_log_cb,
-			on_assistant_msg = daemon_assistant_cb,
-			on_tool_start    = daemon_tool_start_cb,
-			on_tool_end      = daemon_tool_end_cb,
-			drain_steer      = daemon_drain_steer_cb,
-		})
-
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"type":"done","ok":%v,"cancelled":%v,"session_id":`, res.ok, res.cancelled)
-		write_json_string(&b, ds.sess.id)
-		strings.write_string(&b, `,"content":`)
-		write_json_string(&b, res.content)
-		strings.write_string(&b, `,"err":`)
-		write_json_string(&b, res.err)
-		fmt.sbprintf(
-			&b,
-			`,"usage":{{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d,"cost_usd":%.6f}},"session_usage":`,
-			res.usage.prompt_tokens, res.usage.completion_tokens, res.usage.total_tokens, res.usage.cost_usd,
-		)
-		write_session_usage_json(&b, ds.sess.usage)
-		strings.write_byte(&b, '}')
-		daemon_emit(&sctx, strings.to_string(b))
+		keep_open = true
 
 	case:
 		_ = unix_write_line(fd, `{"type":"error","error":"unknown op"}`)
