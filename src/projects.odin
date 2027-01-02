@@ -430,7 +430,7 @@ render_project_screen :: proc(
 		for _ in 0 ..< max(0, box_inner - 19) do strings.write_string(&b, "─")
 		fmt.sbprintf(&b, "╮%s\n", C_RESET)
 
-		input_line := fmt.tprintf("> %s█", add_input)
+		input_line := fmt.tprintf("%s█", add_input)
 		strings.write_string(&b, "  ")
 		write_tile_text_row(&b, C_GREEN, C_BOLD, input_line, box_inner)
 		strings.write_byte(&b, '\n')

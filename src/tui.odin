@@ -253,11 +253,11 @@ tui_rerender :: proc(app: ^Tui_App) {
 		byte_pos += llen + 1
 	}
 
-	text_cap := inner - 4
+	text_cap := inner - 2
 	if text_cap < 10 do text_cap = 10
 
 	cursor_row := len(lines) + cur_ed_line
-	cursor_col := 5
+	cursor_col := 3
 
 	sel_lo := -1
 	sel_hi := -1
@@ -268,9 +268,6 @@ tui_rerender :: proc(app: ^Tui_App) {
 
 	line_start_off := 0
 	for el, li in ed_lines {
-		prompt_sigil := is_shell_mode ? fmt.tprintf("%s%s!%s ", C_BOLD, C_YELLOW, C_RESET) : fmt.tprintf("%s%s>%s ", C_BOLD, C_GREEN, C_RESET)
-		prefix := li == 0 ? prompt_sigil : "  "
-
 		// Compute rune-accurate display column for cursor on this line
 		view_start := 0
 		if li == cur_ed_line && visible_len(el[:cur_ed_col]) > text_cap {
@@ -287,11 +284,11 @@ tui_rerender :: proc(app: ^Tui_App) {
 		}
 		visible_slice := el[view_start:view_end]
 		if li == cur_ed_line {
-			cursor_col = 5 + visible_len(el[view_start:min(cur_ed_col, len(el))])
+			cursor_col = 3 + visible_len(el[view_start:min(cur_ed_col, len(el))])
 		}
 
 		rb := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&rb, "%s│%s %s", box_color, C_RESET, prefix)
+		fmt.sbprintf(&rb, "%s│%s ", box_color, C_RESET)
 
 		l_lo := sel_lo - (line_start_off + view_start)
 		l_hi := sel_hi - (line_start_off + view_start)
