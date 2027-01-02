@@ -342,25 +342,21 @@ render_project_screen :: proc(
 		for idx := start_i; idx < end_i; idx += 1 {
 			if idx > start_i do strings.write_string(&b, gap_str)
 			is_sel := idx == selected && !adding_mode
-			bc := is_sel ? cards[idx].accent : C_BORDER
-			tl := is_sel ? "┏" : "╭"
-			tr := is_sel ? "┓" : "╮"
-			hz := is_sel ? "━" : "─"
-			fmt.sbprintf(&b, "%s%s", bc, tl)
-			for _ in 0 ..< inner_w do strings.write_string(&b, hz)
-			fmt.sbprintf(&b, "%s%s", tr, C_RESET)
+			bc := is_sel ? fmt.tprintf("%s%s", C_BOLD, cards[idx].accent) : C_BORDER
+			fmt.sbprintf(&b, "%s╭", bc)
+			for _ in 0 ..< inner_w do strings.write_string(&b, "─")
+			fmt.sbprintf(&b, "╮%s", C_RESET)
 		}
 		strings.write_byte(&b, '\n')
 
-		// 4 content rows per square tile
+		// 4 content rows per rounded tile
 		for row_k := 0; row_k < 4; row_k += 1 {
 			strings.write_string(&b, "  ")
 			for idx := start_i; idx < end_i; idx += 1 {
 				if idx > start_i do strings.write_string(&b, gap_str)
 				c_item := cards[idx]
 				is_sel := idx == selected && !adding_mode
-				bc := is_sel ? c_item.accent : C_BORDER
-				vbar := is_sel ? "┃" : "│"
+				bc := is_sel ? fmt.tprintf("%s%s", C_BOLD, c_item.accent) : C_BORDER
 
 				txt := ""
 				tcol := C_DIM
@@ -382,9 +378,9 @@ render_project_screen :: proc(
 				clamped := clamp_plain(txt, inner_w - 2, context.temp_allocator)
 				pad := (inner_w - 2) - visible_len(clamped)
 				if pad < 0 do pad = 0
-				fmt.sbprintf(&b, "%s%s%s %s%s%s", bc, vbar, C_RESET, tcol, clamped, C_RESET)
+				fmt.sbprintf(&b, "%s│%s %s%s%s", bc, C_RESET, tcol, clamped, C_RESET)
 				for _ in 0 ..< pad do strings.write_byte(&b, ' ')
-				fmt.sbprintf(&b, " %s%s%s", bc, vbar, C_RESET)
+				fmt.sbprintf(&b, " %s│%s", bc, C_RESET)
 			}
 			strings.write_byte(&b, '\n')
 		}
@@ -394,13 +390,10 @@ render_project_screen :: proc(
 		for idx := start_i; idx < end_i; idx += 1 {
 			if idx > start_i do strings.write_string(&b, gap_str)
 			is_sel := idx == selected && !adding_mode
-			bc := is_sel ? cards[idx].accent : C_BORDER
-			bl := is_sel ? "┗" : "╰"
-			br := is_sel ? "┛" : "╯"
-			hz := is_sel ? "━" : "─"
-			fmt.sbprintf(&b, "%s%s", bc, bl)
-			for _ in 0 ..< inner_w do strings.write_string(&b, hz)
-			fmt.sbprintf(&b, "%s%s", br, C_RESET)
+			bc := is_sel ? fmt.tprintf("%s%s", C_BOLD, cards[idx].accent) : C_BORDER
+			fmt.sbprintf(&b, "%s╰", bc)
+			for _ in 0 ..< inner_w do strings.write_string(&b, "─")
+			fmt.sbprintf(&b, "╯%s", C_RESET)
 		}
 		strings.write_string(&b, "\n\n")
 	}

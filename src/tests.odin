@@ -320,7 +320,8 @@ test_project_launcher_render_and_helpers :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(screen, "odin-js"), "second project tile rendered")
 	testing.expect(t, strings.contains(screen, "+ New project"), "new project tile rendered")
 	testing.expect(t, strings.contains(screen, "◌ No project"), "no project tile rendered")
-	testing.expect(t, strings.contains(screen, "┏"), "selected tile uses highlighted border")
+	testing.expect(t, strings.contains(screen, "╭"), "tiles use rounded borders")
+	testing.expect(t, strings.contains(screen, C_BOLD + C_CYAN + "╭"), "selected tile uses bold accent rounded border")
 
 	add_screen := render_project_screen(projs, 2, 100, "deepseek-flash", true, "~/work/new-app", "", 1120, context.temp_allocator)
 	testing.expect(t, strings.contains(add_screen, "New project path"), "inline path modal rendered")
