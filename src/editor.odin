@@ -286,11 +286,16 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 
 			if b == 0x1b {
 				if i >= n {
-					// Bare Esc: close session picker if open, otherwise clear selection
+					// Bare Esc: close settings/session picker if open, otherwise clear selection
 					sync.mutex_lock(&app.ui_mu)
+					was_settings := app.settings_open
 					was_picker := app.picker_open
+					if was_settings do app.settings_open = false
 					sync.mutex_unlock(&app.ui_mu)
-					if was_picker {
+					if was_settings {
+						clear(&ed.buf)
+						ed.cursor = 0
+					} else if was_picker {
 						clear(&ed.buf)
 						ed.cursor = 0
 						tui_close_resume_picker(app)
@@ -337,10 +342,13 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 						}
 
 						switch term_ch {
-						case 'A': // Up arrow -> picker prev, or autocomplete prev, or history prev
+						case 'A': // Up arrow -> settings prev, picker prev, autocomplete prev, or history prev
 							editor_clear_sel(&ed)
 							sync.mutex_lock(&app.ui_mu)
-							if app.picker_open {
+							if app.settings_open {
+								app.settings_idx = (app.settings_idx - 1 + SETTINGS_COUNT) % SETTINGS_COUNT
+								sync.mutex_unlock(&app.ui_mu)
+							} else if app.picker_open {
 								filtered := filter_picker_sessions(app.picker_items[:], string(ed.buf[:]), context.temp_allocator)
 								if len(filtered) > 0 {
 									app.picker_idx = (app.picker_idx - 1 + len(filtered)) % len(filtered)
@@ -358,10 +366,13 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 									ed.cursor = len(ed.buf)
 								}
 							}
-						case 'B': // Down arrow -> picker next, or autocomplete next, or history next
+						case 'B': // Down arrow -> settings next, picker next, autocomplete next, or history next
 							editor_clear_sel(&ed)
 							sync.mutex_lock(&app.ui_mu)
-							if app.picker_open {
+							if app.settings_open {
+								app.settings_idx = (app.settings_idx + 1) % SETTINGS_COUNT
+								sync.mutex_unlock(&app.ui_mu)
+							} else if app.picker_open {
 								filtered := filter_picker_sessions(app.picker_items[:], string(ed.buf[:]), context.temp_allocator)
 								if len(filtered) > 0 {
 									app.picker_idx = (app.picker_idx + 1) % len(filtered)
@@ -384,7 +395,13 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 								}
 							}
 						case 'D':
-							if seq == "1;2" {
+							sync.mutex_lock(&app.ui_mu)
+							in_settings := app.settings_open
+							s_idx := app.settings_idx
+							sync.mutex_unlock(&app.ui_mu)
+							if in_settings {
+								settings_apply_step(app, s_idx, -1)
+							} else if seq == "1;2" {
 								if ed.sel_anchor < 0 do ed.sel_anchor = ed.cursor
 								ed.cursor = prev_rune_start(ed.buf[:], ed.cursor)
 								editor_copy_selection(&ed)
@@ -396,7 +413,13 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 								ed.cursor = prev_rune_start(ed.buf[:], ed.cursor)
 							}
 						case 'C':
-							if seq == "1;2" {
+							sync.mutex_lock(&app.ui_mu)
+							in_settings := app.settings_open
+							s_idx := app.settings_idx
+							sync.mutex_unlock(&app.ui_mu)
+							if in_settings {
+								settings_apply_step(app, s_idx, 1)
+							} else if seq == "1;2" {
 								if ed.sel_anchor < 0 do ed.sel_anchor = ed.cursor
 								ed.cursor = next_rune_end(ed.buf[:], ed.cursor)
 								editor_copy_selection(&ed)
@@ -445,8 +468,15 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			switch b {
 			case 0x03: // Ctrl+C
 				sync.mutex_lock(&app.ui_mu)
+				was_settings := app.settings_open
 				was_picker := app.picker_open
+				if was_settings do app.settings_open = false
 				sync.mutex_unlock(&app.ui_mu)
+				if was_settings {
+					clear(&ed.buf)
+					ed.cursor = 0
+					continue
+				}
 				if was_picker {
 					clear(&ed.buf)
 					ed.cursor = 0
@@ -514,6 +544,9 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			case 0x0c:
 				clear_screen = true
 
+			case 0x0f: // Ctrl+O -> toggle displaying model thinking
+				tui_toggle_thinking(app)
+
 			case 0x10: // Ctrl+P -> detach to project launcher (keeps daemon turn running!)
 				sync.mutex_lock(&iq.mu)
 				busy := iq.busy
@@ -561,8 +594,15 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 				}
 
 			case '\r':
-				// If visual session picker is open, select the highlighted session and resume it!
+				// If interactive /settings menu is open, toggle/cycle the highlighted setting!
 				sync.mutex_lock(&app.ui_mu)
+				if app.settings_open {
+					s_idx := app.settings_idx
+					sync.mutex_unlock(&app.ui_mu)
+					settings_apply_step(app, s_idx, 1)
+					continue
+				}
+				// If visual session picker is open, select the highlighted session and resume it!
 				if app.picker_open {
 					filtered := filter_picker_sessions(app.picker_items[:], string(ed.buf[:]), context.temp_allocator)
 					chosen_id := ""

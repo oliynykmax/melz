@@ -99,6 +99,8 @@ Tui_App :: struct {
 	picker_open:        bool,
 	picker_items:       [dynamic]Session_Summary,
 	picker_idx:         int,
+	settings_open:      bool,
+	settings_idx:       int,
 	status_text:        string,
 	git_summary:     string, // cached; never spawns git inside tui_rerender!
 	live_thinking:      strings.Builder,
@@ -192,6 +194,8 @@ tui_rerender :: proc(app: ^Tui_App) {
 	ctrl_c_armed := app.ctrl_c_armed
 	picker_open := app.picker_open
 	picker_idx := app.picker_idx
+	settings_open := app.settings_open
+	settings_idx := app.settings_idx
 	picker_items := make([]Session_Summary, len(app.picker_items), context.temp_allocator)
 	for item, pi in app.picker_items do picker_items[pi] = item
 	status_text := strings.clone(app.status_text, context.temp_allocator)
@@ -318,7 +322,9 @@ tui_rerender :: proc(app: ^Tui_App) {
 	max_cols := w - 3
 	if max_cols < 36 do max_cols = 36
 
-	if picker_open {
+	if settings_open {
+		render_settings_menu_lines(app.cfg^, app.sess, settings_idx, max_cols, &lines)
+	} else if picker_open {
 		filtered := filter_picker_sessions(picker_items, ed_text, context.temp_allocator)
 		if len(filtered) == 0 {
 			append(&lines, fmt.tprintf("  %sNo matching sessions (Esc to cancel)%s", C_DIM, C_RESET))
@@ -409,6 +415,18 @@ tui_rerender :: proc(app: ^Tui_App) {
 	append(&lines, fmt.tprintf("  %s%s%s", status_color, clamp_plain(strings.to_string(status_b), max_cols), C_RESET))
 
 	renderer_render(&app.renderer, lines[:], cursor_row, cursor_col)
+}
+
+tui_toggle_thinking :: proc(app: ^Tui_App) {
+	if app == nil do return
+	sync.mutex_lock(&app.ui_mu)
+	app.cfg.show_thinking = !app.cfg.show_thinking
+	val := app.cfg.show_thinking
+	sync.mutex_unlock(&app.ui_mu)
+	_ = save_config(app.cfg^, melz_path("config.json", context.temp_allocator))
+	renderer_commit(&app.renderer, fmt.tprintf("Show thinking: %s%s%s %s(Ctrl+O)%s",
+		C_CYAN, val ? "on" : "off", C_RESET, C_DIM, C_RESET))
+	tui_rerender(app)
 }
 
 tui_cycle_effort :: proc(app: ^Tui_App) -> string {

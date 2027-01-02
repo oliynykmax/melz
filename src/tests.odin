@@ -389,3 +389,25 @@ test_daemon_peer_send_and_list_active :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ds.steer_queue), 1)
 	testing.expect(t, strings.contains(ds.steer_queue[0], "hello from beta"), "peer message should be queued as steer")
 }
+
+@(test)
+test_settings_menu_and_trimmed_slash_commands :: proc(t: ^testing.T) {
+	testing.expect_value(t, len(match_slash_commands("/settings", context.temp_allocator)), 1)
+	testing.expect_value(t, len(match_slash_commands("/mcp", context.temp_allocator)), 1)
+	// Removed commands should not match
+	testing.expect_value(t, len(match_slash_commands("/diff", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/steer", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/queue", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/subagent", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/skills", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/doctor", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/thinking", context.temp_allocator)), 0)
+	testing.expect_value(t, len(match_slash_commands("/config", context.temp_allocator)), 0)
+
+	cfg := default_config(context.temp_allocator)
+	sess := Session{model = "deepseek-flash", effort = "medium"}
+	lines := make([dynamic]string, 0, 12, context.temp_allocator)
+	render_settings_menu_lines(cfg, &sess, 2, 80, &lines)
+	testing.expect_value(t, len(lines), SETTINGS_COUNT + 2)
+	testing.expect(t, strings.contains(lines[3], "Show thinking (Ctrl+O)"), "thinking row should advertise Ctrl+O")
+}

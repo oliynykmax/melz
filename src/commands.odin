@@ -15,24 +15,17 @@ Slash_Cmd_Def :: struct {
 SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/help",     "",                  "Show commands and keybindings",                false},
 	{"/compact",  "[focus]",           "Summarize conversation into handoff",          true},
-	{"/usage",    "",                  "Show token and context usage",                 false},
-	{"/expand",   "[n|all|off]",       "Expand collapsed tool output",                 true},
-	{"/undo",     "",                  "Revert last turn & git file edits",            false},
-	{"/diff",     "",                  "Show git diff --stat",                         false},
-	{"/copy",     "",                  "Copy last response to clipboard",              false},
-	{"/steer",    "<msg>",             "Steer the agent mid-turn",                     true},
-	{"/queue",    "[clear]",           "Show or clear queued prompts",                 true},
-	{"/subagent", "<task>",            "Run an isolated subagent",                     true},
-	{"/skills",   "",                  "List discovered SKILL.md skills",              false},
-	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
 	{"/resume",   "[id]",              "Resume latest or matching session",            true},
 	{"/projects", "",                  "Open project tile launcher (Ctrl+P)",          false},
 	{"/peers",    "",                  "List active background daemon sessions",       false},
-	{"/effort",   "[none|low|med|hi]", "Cycle or set reasoning effort (Shift+Tab)",       true},
+	{"/settings", "",                  "Open interactive settings menu",               false},
+	{"/usage",    "",                  "Show token and context usage",                 false},
+	{"/undo",     "",                  "Revert last turn & git file edits",            false},
+	{"/expand",   "[n|all|off]",       "Expand collapsed tool output",                 true},
+	{"/effort",   "[none|low|med|hi]", "Cycle or set reasoning effort (Shift+Tab)",    true},
 	{"/model",    "<name>",            "Switch active model",                          true},
-	{"/doctor",   "",                  "Run environment & MCP health check",           false},
-	{"/thinking", "",                  "Toggle displaying model thinking",             false},
-	{"/config",   "",                  "Print active configuration",                   false},
+	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
+	{"/copy",     "",                  "Copy last response to clipboard",              false},
 	{"/clear",    "",                  "Start a fresh session",                        false},
 	{"/exit",     "",                  "Save session and quit",                        false},
 }
@@ -60,8 +53,96 @@ format_help :: proc() -> string {
 		fmt.sbprintf(&b, "  %-28s %s\n", sig, cmd.desc)
 	}
 	strings.write_string(&b, "  !<command>                   Run a bash command directly (shell mode)\n")
-	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · Shift+Tab effort · ↑/↓ history · Ctrl+←/→ word · Shift+←/→ copy-select · Ctrl+J newline · 2×Ctrl+C exit", C_DIM, C_RESET)
+	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · Shift+Tab effort · Ctrl+O thinking · Ctrl+P projects · ↑/↓ history · Shift+←/→ copy · 2×Ctrl+C exit", C_DIM, C_RESET)
 	return strings.to_string(b)
+}
+
+SETTINGS_COUNT :: 6
+
+settings_row_label_val :: proc(cfg: Config, sess: ^Session, idx: int, allocator := context.temp_allocator) -> (label: string, val: string) {
+	model := sess != nil ? sess.model : cfg.model
+	effort := sess != nil ? sess.effort : cfg.effort
+	switch idx {
+	case 0:
+		return "Model", strings.clone(model, allocator)
+	case 1:
+		return "Reasoning effort", strings.clone(effort, allocator)
+	case 2:
+		return "Show thinking (Ctrl+O)", cfg.show_thinking ? "on" : "off"
+	case 3:
+		return "Clear screen on start", cfg.clear_on_start ? "on" : "off"
+	case 4:
+		if cfg.compact_threshold_pct <= 0 do return "Auto-compact at", "off"
+		return "Auto-compact at", fmt.aprintf("%d%%", cfg.compact_threshold_pct, allocator = allocator)
+	case 5:
+		return "Context ceiling", fmt_tokens_compact(cfg.max_context_tokens, allocator)
+	}
+	return "", ""
+}
+
+settings_apply_step :: proc(app: ^Tui_App, idx: int, dir: int) {
+	if app == nil do return
+	cfg := app.cfg
+	sess := app.sess
+
+	sync.mutex_lock(&app.ui_mu)
+	switch idx {
+	case 0: // Model
+		models := [?]string{"deepseek-flash", "deepseek-pro"}
+		cur := 0
+		for m, i in models {
+			if m == sess.model do cur = i
+		}
+		next := models[(cur + dir + len(models)) % len(models)]
+		sess.model = strings.clone(next)
+		cfg.model = strings.clone(next)
+	case 1: // Effort
+		efforts := [?]string{"none", "low", "medium", "high"}
+		cur := 2
+		for e, i in efforts {
+			if e == sess.effort do cur = i
+		}
+		next := efforts[(cur + dir + len(efforts)) % len(efforts)]
+		sess.effort = strings.clone(next)
+		cfg.effort = strings.clone(next)
+	case 2: // Show thinking
+		cfg.show_thinking = !cfg.show_thinking
+	case 3: // Clear on start
+		cfg.clear_on_start = !cfg.clear_on_start
+	case 4: // Auto-compact threshold
+		pcts := [?]int{0, 60, 70, 80, 90}
+		cur := 3
+		for p, i in pcts {
+			if p == cfg.compact_threshold_pct do cur = i
+		}
+		cfg.compact_threshold_pct = pcts[(cur + dir + len(pcts)) % len(pcts)]
+	case 5: // Context ceiling
+		caps := [?]int{100_000, 200_000, 500_000, 1_000_000}
+		cur := 1
+		for c_val, i in caps {
+			if c_val == cfg.max_context_tokens do cur = i
+		}
+		cfg.max_context_tokens = caps[(cur + dir + len(caps)) % len(caps)]
+	}
+	sync.mutex_unlock(&app.ui_mu)
+
+	_ = save_config(cfg^, melz_path("config.json", context.temp_allocator))
+	save_session(sess, cfg^)
+}
+
+render_settings_menu_lines :: proc(cfg: Config, sess: ^Session, sel_idx: int, max_cols: int, lines: ^[dynamic]string) {
+	sel := clamp(sel_idx, 0, SETTINGS_COUNT - 1)
+	append(lines, fmt.tprintf("  %s%sSettings%s  %s(saved to ~/.config/melz/config.json)%s", C_BOLD, C_CYAN, C_RESET, C_DIM, C_RESET))
+	for i := 0; i < SETTINGS_COUNT; i += 1 {
+		lbl, val := settings_row_label_val(cfg, sess, i, context.temp_allocator)
+		row_plain := clamp_plain(fmt.tprintf("%-24s  %s", lbl, val), max_cols - 4)
+		if i == sel {
+			append(lines, fmt.tprintf("  %s%s▸ %s%s", C_BOLD, C_CYAN, row_plain, C_RESET))
+		} else {
+			append(lines, fmt.tprintf("    %s%s%s", C_DIM, row_plain, C_RESET))
+		}
+	}
+	append(lines, fmt.tprintf("  %s  ↑/↓ select · Enter/←/→ change · Esc close%s", C_DIM, C_RESET))
 }
 
 normalize_effort :: proc(arg: string) -> (string, bool) {
@@ -158,7 +239,6 @@ run_user_shell_cmd :: proc(app: ^Tui_App, cmd: string) {
 handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bool {
 	sess := app.sess
 	cfg := app.cfg
-	iq := app.iq
 
 	parts := strings.split_n(line, " ", 2, context.temp_allocator)
 	cmd := parts[0]
@@ -187,9 +267,6 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 			renderer_commit(&app.renderer, fmt.tprintf("%s[undo]%s %s", col, C_RESET, msg))
 		}
 
-	case "/diff":
-		renderer_commit(&app.renderer, git_diff_stat(context.temp_allocator))
-
 	case "/copy":
 		if len(app.last_assistant) == 0 {
 			renderer_commit(&app.renderer, "No assistant response to copy yet.")
@@ -215,32 +292,6 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 			renderer_commit(&app.renderer, fmt.tprintf("Usage: /expand [1..%d|all|off]", len(app.tool_log)))
 		}
 
-	case "/queue":
-		sync.mutex_lock(&iq.mu)
-		if arg == "clear" {
-			clear(&iq.pending)
-			sync.mutex_unlock(&iq.mu)
-			renderer_commit(&app.renderer, "Cleared pending queue.")
-		} else if len(iq.pending) == 0 {
-			sync.mutex_unlock(&iq.mu)
-			renderer_commit(&app.renderer, "Queue is empty.")
-		} else {
-			b := strings.builder_make(context.temp_allocator)
-			fmt.sbprintf(&b, "%sQueued prompts (%d):%s", C_BOLD, len(iq.pending), C_RESET)
-			for q, i in iq.pending {
-				fmt.sbprintf(&b, "\n  %d. %s", i + 1, q)
-			}
-			sync.mutex_unlock(&iq.mu)
-			renderer_commit(&app.renderer, strings.to_string(b))
-		}
-
-	case "/steer":
-		if len(arg) == 0 {
-			renderer_commit(&app.renderer, "Usage: /steer <msg> (or prefix with ><msg> while agent is working)")
-		} else {
-			tui_run_turn(app, api_key, arg)
-		}
-
 	case "/usage":
 		renderer_commit(&app.renderer, format_usage(sess, cfg^))
 
@@ -252,18 +303,6 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 			fmt.sbprintf(&b, "%sConfigured MCP Servers (%d):%s", C_BOLD, len(cfg.mcp_servers), C_RESET)
 			for srv in cfg.mcp_servers {
 				fmt.sbprintf(&b, "\n  %s%s%s — %s", C_CYAN, srv.name, C_RESET, strings.join(srv.command, " ", context.temp_allocator))
-			}
-			renderer_commit(&app.renderer, strings.to_string(b))
-		}
-
-	case "/skills":
-		if len(app.skills) == 0 {
-			renderer_commit(&app.renderer, "No skills found. Add SKILL.md under ~/.config/melz/skills/<name>/SKILL.md or .agents/skills/<name>/SKILL.md.")
-		} else {
-			b := strings.builder_make(context.temp_allocator)
-			fmt.sbprintf(&b, "%sLoaded Skills (%d):%s", C_BOLD, len(app.skills), C_RESET)
-			for s in app.skills {
-				fmt.sbprintf(&b, "\n  %s%s%s (%s) — %s", C_CYAN, s.name, C_RESET, s.path, s.description)
 			}
 			renderer_commit(&app.renderer, strings.to_string(b))
 		}
@@ -283,29 +322,6 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 			renderer_commit(&app.renderer, fmt.tprintf("%s[compact error]%s %s", C_RED, C_RESET, cr.err))
 		} else {
 			renderer_commit(&app.renderer, format_compact_banner(cr, renderer_term_width(), context.temp_allocator))
-		}
-
-	case "/subagent":
-		if len(arg) == 0 {
-			renderer_commit(&app.renderer, "Usage: /subagent <task description>")
-		} else {
-			iq_set_busy(app.iq, true)
-			app_set_status(app, fmt.tprintf("running subagent: %s", arg))
-			report, err := run_subagent(sess, api_key, cfg^, app.skills, arg, tui_log_cb, app)
-			iq_set_busy(app.iq, false)
-			app_clear_stream(app)
-			tui_refresh_git(app)
-			if len(err) > 0 {
-				renderer_commit(&app.renderer, fmt.tprintf("%s[subagent error]%s %s", C_RED, C_RESET, err))
-			} else {
-				renderer_commit(&app.renderer, fmt.tprintf("%s[subagent report]%s\n%s",
-					C_MAGENTA, C_RESET, strings.trim_right(render_markdown(report, context.temp_allocator), "\n")))
-				append(&sess.messages, Message{
-					role    = strings.clone("assistant"),
-					content = fmt.aprintf("[Subagent result for '%s']\n%s", arg, report),
-				})
-				save_session(sess, cfg^)
-			}
 		}
 
 	case "/resume":
@@ -346,27 +362,22 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 			renderer_commit(&app.renderer, fmt.tprintf("Current model: %s. Usage: /model <model-name>", sess.model))
 		}
 
-	case "/doctor":
-		renderer_commit(&app.renderer, format_doctor_report(cfg^, context.temp_allocator))
-
-	case "/thinking":
-		cfg.show_thinking = !cfg.show_thinking
-		renderer_commit(&app.renderer, fmt.tprintf("Show thinking: %v", cfg.show_thinking))
-
-	case "/config":
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, "%sActive Config:%s\n", C_BOLD, C_RESET)
-		fmt.sbprintf(&b, "  model:                 %s\n", sess.model)
-		fmt.sbprintf(&b, "  effort:                %s\n", sess.effort)
-		fmt.sbprintf(&b, "  max_context_tokens:    %d\n", cfg.max_context_tokens)
-		fmt.sbprintf(&b, "  compact_threshold_pct: %d%%\n", cfg.compact_threshold_pct)
-		fmt.sbprintf(&b, "  show_thinking:         %v\n", cfg.show_thinking)
-		fmt.sbprintf(&b, "  clear_on_start:        %v\n", cfg.clear_on_start)
-		fmt.sbprintf(&b, "  sessions_dir:          %s\n", cfg.sessions_dir)
-		fmt.sbprintf(&b, "  skills_dir:            %s\n", cfg.skills_dir)
-		fmt.sbprintf(&b, "  subagents_dir:         %s\n", cfg.subagents_dir)
-		fmt.sbprintf(&b, "  mcp_servers:           %d", len(cfg.mcp_servers))
-		renderer_commit(&app.renderer, strings.to_string(b))
+	case "/settings":
+		if app.renderer.is_tty {
+			sync.mutex_lock(&app.ui_mu)
+			app.settings_open = true
+			app.settings_idx = 0
+			app.picker_open = false
+			sync.mutex_unlock(&app.ui_mu)
+		} else {
+			b := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&b, "%sSettings:%s", C_BOLD, C_RESET)
+			for i := 0; i < SETTINGS_COUNT; i += 1 {
+				lbl, val := settings_row_label_val(cfg^, sess, i, context.temp_allocator)
+				fmt.sbprintf(&b, "\n  %-24s %s", lbl, val)
+			}
+			renderer_commit(&app.renderer, strings.to_string(b))
+		}
 
 	case "/projects":
 		save_session(sess, cfg^)
