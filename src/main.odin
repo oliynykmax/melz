@@ -8,7 +8,8 @@ print_cli_help :: proc() {
 	fmt.println("melz — Odin AI Harness (deepseek-flash, bash + codemode, MCP, subagents, ACP)")
 	fmt.println("")
 	fmt.println("Usage:")
-	fmt.println("  melz                              Start interactive TUI session")
+	fmt.println("  melz                              Open project launcher & start interactive TUI")
+	fmt.println("  melz --here                       Skip project launcher, start in current directory")
 	fmt.println("  melz resume [id-or-prefix]        Resume latest or matching saved session")
 	fmt.println("  melz usage [--json] [id]          Show API token usage & estimated USD spend")
 	fmt.println("  melz doctor                       Run environment, key, skills, and MCP diagnostics")
@@ -94,6 +95,7 @@ main :: proc() {
 	json_mode := false
 	save_headless := false
 	standalone := false
+	here_mode := false
 	socket_override := ""
 	model_override := ""
 	effort_override := ""
@@ -121,6 +123,8 @@ main :: proc() {
 			save_headless = true
 		case "--standalone":
 			standalone = true
+		case "--here":
+			here_mode = true
 		case "--socket":
 			if i + 1 < len(args) {
 				i += 1
@@ -171,24 +175,23 @@ main :: proc() {
 	}
 	defer if len(daemon_sock) == 0 do http_shutdown()
 
-	skills := discover_skills(cfg)
-
-	sess: Session
-	if do_resume {
-		loaded, ok_load := load_session(cfg, resume_id)
-		if !ok_load {
-			fmt.eprintf("Error: could not resume session '%s'\n", resume_id)
-			os.exit(1)
-		}
-		sess = loaded
-		if len(model_override) > 0 do sess.model = model_override
-		if len(effort_override) > 0 do sess.effort = effort_override
-	} else {
-		sys_prompt := build_system_prompt(cfg, skills)
-		sess = new_session(cfg, sys_prompt)
-	}
-
 	if headless_mode {
+		skills := discover_skills(cfg)
+		sess: Session
+		if do_resume {
+			loaded, ok_load := load_session(cfg, resume_id)
+			if !ok_load {
+				fmt.eprintf("Error: could not resume session '%s'\n", resume_id)
+				os.exit(1)
+			}
+			sess = loaded
+			if len(model_override) > 0 do sess.model = model_override
+			if len(effort_override) > 0 do sess.effort = effort_override
+		} else {
+			sys_prompt := build_system_prompt(cfg, skills)
+			sess = new_session(cfg, sys_prompt)
+		}
+
 		piped := read_piped_stdin(context.temp_allocator)
 		final_prompt := headless_prompt
 		if len(piped) > 0 && len(headless_prompt) > 0 {
@@ -237,5 +240,70 @@ main :: proc() {
 		return
 	}
 
-	run_tui(&sess, sec.key, &cfg, skills, sec.source, do_resume, daemon_sock)
+	// Interactive loop: show the project tile launcher on startup (unless -c/resume/--here/non-TTY),
+	// and re-open it whenever the user runs /projects inside the TUI.
+	show_launcher := !do_resume && !here_mode && os.is_tty(os.stdin) && os.is_tty(os.stdout)
+	for {
+		active_project_path := ""
+		resumed_sess := do_resume
+		sess: Session
+		skills: []Skill
+
+		if show_launcher {
+			choice := run_project_launcher(cfg)
+			if choice.kind == .Quit do return
+			if len(choice.dir) > 0 {
+				_ = os.set_working_directory(choice.dir)
+			}
+			skills = discover_skills(cfg)
+			if choice.kind == .Open_Project {
+				active_project_path = choice.dir
+				loaded_ok := false
+				if !choice.force_new_session && len(choice.project.last_session_id) > 0 {
+					loaded, ok_l := load_session(cfg, choice.project.last_session_id)
+					if ok_l {
+						sess = loaded
+						if len(model_override) > 0 do sess.model = model_override
+						if len(effort_override) > 0 do sess.effort = effort_override
+						resumed_sess = true
+						loaded_ok = true
+					}
+				}
+				if !loaded_ok {
+					sys_prompt := build_system_prompt(cfg, skills)
+					sess = new_session(cfg, sys_prompt)
+					resumed_sess = false
+				}
+				update_project_last_session(active_project_path, sess.id)
+			} else {
+				sys_prompt := build_system_prompt(cfg, skills)
+				sess = new_session(cfg, sys_prompt)
+				resumed_sess = false
+			}
+		} else {
+			skills = discover_skills(cfg)
+			if do_resume {
+				loaded, ok_load := load_session(cfg, resume_id)
+				if !ok_load {
+					fmt.eprintf("Error: could not resume session '%s'\n", resume_id)
+					os.exit(1)
+				}
+				sess = loaded
+				if len(model_override) > 0 do sess.model = model_override
+				if len(effort_override) > 0 do sess.effort = effort_override
+			} else {
+				sys_prompt := build_system_prompt(cfg, skills)
+				sess = new_session(cfg, sys_prompt)
+			}
+		}
+
+		want_projects := run_tui(&sess, sec.key, &cfg, skills, sec.source, resumed_sess, daemon_sock, active_project_path)
+		if len(active_project_path) > 0 {
+			update_project_last_session(active_project_path, sess.id)
+		}
+		if !want_projects do break
+		show_launcher = true
+		do_resume = false
+		resume_id = ""
+	}
 }

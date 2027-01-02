@@ -78,6 +78,8 @@ Tui_App :: struct {
 	skills:          []Skill,
 	sec_src:         Secret_Source,
 	daemon_sock:     string,
+	project_path:    string,
+	want_projects:   bool,
 	iq:              ^Input_Queue,
 
 	tool_log:          [dynamic]Tool_Record,
@@ -832,7 +834,8 @@ run_tui :: proc(
 	sec_src: Secret_Source,
 	resumed: bool = false,
 	daemon_sock: string = "",
-) {
+	project_path: string = "",
+) -> (want_projects: bool) {
 	raw_st := term_enable_raw()
 	defer term_disable_raw(&raw_st)
 
@@ -847,6 +850,7 @@ run_tui :: proc(
 	app.skills        = skills
 	app.sec_src       = sec_src
 	app.daemon_sock   = daemon_sock
+	app.project_path  = project_path
 	app.iq            = iq
 	app.tool_log      = make([dynamic]Tool_Record, 0, 32)
 	app.ed_sel_anchor = -1
@@ -881,7 +885,7 @@ run_tui :: proc(
 		if !ok {
 			save_session(sess, cfg^)
 			renderer_finish(&app.renderer, fmt.tprintf("%sSaved session %s. Bye!%s", C_DIM, sess.id, C_RESET))
-			return
+			return false
 		}
 		defer delete(line)
 
@@ -899,7 +903,7 @@ run_tui :: proc(
 		}
 
 		if strings.has_prefix(line, "/") {
-			if handle_slash_command(line, app, api_key) do return
+			if handle_slash_command(line, app, api_key) do return app.want_projects
 			tui_rerender(app)
 			continue
 		}

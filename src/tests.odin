@@ -298,3 +298,31 @@ test_daemon_unix_socket_roundtrip :: proc(t: ^testing.T) {
 
 	testing.expect(t, daemon_shutdown(sock), "daemon_shutdown should succeed")
 }
+
+@(test)
+test_project_launcher_render_and_helpers :: proc(t: ^testing.T) {
+	testing.expect_value(t, fmt_relative_time(1000, 1020, context.temp_allocator), "just now")
+	testing.expect_value(t, fmt_relative_time(1000, 1300, context.temp_allocator), "5m ago")
+	testing.expect_value(t, fmt_relative_time(1000, 8200, context.temp_allocator), "2h ago")
+	testing.expect_value(t, fmt_relative_time(1000, 173800, context.temp_allocator), "2d ago")
+
+	cols, tile_w := launcher_grid_cols(100)
+	testing.expect_value(t, cols, 3)
+	testing.expect(t, tile_w >= 28 && tile_w <= 36, "tile width should be balanced")
+
+	projs := []Project{
+		{name = "melz", path = "/home/dev/work/melz", last_session_id = "rust-cliff-42c7", last_opened = 1000, git_badge = "main · clean"},
+		{name = "odin-js", path = "/home/dev/work/odin-js", last_opened = 900, git_badge = "main · 2 chg"},
+	}
+
+	screen := render_project_screen(projs, 0, 100, "deepseek-flash", false, "", "", 1120, context.temp_allocator)
+	testing.expect(t, strings.contains(screen, "melz"), "project name tile rendered")
+	testing.expect(t, strings.contains(screen, "odin-js"), "second project tile rendered")
+	testing.expect(t, strings.contains(screen, "+ New project"), "new project tile rendered")
+	testing.expect(t, strings.contains(screen, "◌ No project"), "no project tile rendered")
+	testing.expect(t, strings.contains(screen, "┏"), "selected tile uses highlighted border")
+
+	add_screen := render_project_screen(projs, 2, 100, "deepseek-flash", true, "~/work/new-app", "", 1120, context.temp_allocator)
+	testing.expect(t, strings.contains(add_screen, "New project path"), "inline path modal rendered")
+	testing.expect(t, strings.contains(add_screen, "~/work/new-app"), "typed path shown in modal")
+}

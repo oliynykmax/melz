@@ -26,6 +26,7 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/skills",   "",                  "List discovered SKILL.md skills",              false},
 	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
 	{"/resume",   "[id]",              "Resume latest or matching session",            true},
+	{"/projects", "",                  "Open project tile launcher",                   false},
 	{"/effort",   "[none|low|med|hi]", "Cycle or set reasoning effort (Shift+Tab)",       true},
 	{"/model",    "<name>",            "Switch active model",                          true},
 	{"/doctor",   "",                  "Run environment & MCP health check",           false},
@@ -365,6 +366,11 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 		fmt.sbprintf(&b, "  subagents_dir:         %s\n", cfg.subagents_dir)
 		fmt.sbprintf(&b, "  mcp_servers:           %d", len(cfg.mcp_servers))
 		renderer_commit(&app.renderer, strings.to_string(b))
+
+	case "/projects":
+		save_session(sess, cfg^)
+		app.want_projects = true
+		return true
 
 	case "/clear", "/new":
 		sys_prompt := build_system_prompt(cfg^, app.skills)
