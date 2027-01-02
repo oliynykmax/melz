@@ -14,6 +14,9 @@ print_cli_help :: proc() {
 	fmt.println("  melz doctor                       Run environment, key, skills, and MCP diagnostics")
 	fmt.println("  melz status [--json]              Show active configuration and runtime status")
 	fmt.println("  melz acp                          Start Agent Client Protocol (ACP) stdio server")
+	fmt.println("  melz serve [--socket <path>]      Run persistent background daemon (Unix socket)")
+	fmt.println("  melz service <install|uninstall|start|stop|restart|status>")
+	fmt.println("                                    Manage melz user service & background daemon")
 	fmt.println("  melz mcp <list|tools|call|...>    Query configured stdio MCP servers")
 	fmt.println("  melz subagent <spawn|send|...>    Manage persistent multi-turn subagents")
 	fmt.println("  melz -p [prompt] [--json]         Headless single-shot (also reads piped stdin)")
@@ -21,6 +24,8 @@ print_cli_help :: proc() {
 	fmt.println("Flags:")
 	fmt.println("  -c, --continue                    Resume the latest session")
 	fmt.println("  -p, --prompt [text]               Run single-shot headless prompt (combines with piped stdin)")
+	fmt.println("  --standalone                      Run in-process instead of attaching to background daemon")
+	fmt.println("  --socket <path>                   Connect to a specific daemon Unix socket")
 	fmt.println("  --json                            Emit structured JSON output in -p / status mode")
 	fmt.println("  --save                            Also persist session in -p mode")
 	fmt.println("  --model <name>                    Override model (default: deepseek-flash)")
@@ -62,6 +67,13 @@ main :: proc() {
 			cfg := load_config()
 			cmd_acp(cfg)
 			return
+		case "serve":
+			cfg := load_config()
+			cmd_serve(cfg, args[1:])
+			return
+		case "service":
+			cmd_service(args[1:])
+			return
 		case "mcp":
 			cfg := load_config()
 			cmd_mcp(cfg, args[1:])
@@ -81,6 +93,8 @@ main :: proc() {
 	headless_prompt := ""
 	json_mode := false
 	save_headless := false
+	standalone := false
+	socket_override := ""
 	model_override := ""
 	effort_override := ""
 
@@ -105,6 +119,13 @@ main :: proc() {
 			json_mode = true
 		case "--save":
 			save_headless = true
+		case "--standalone":
+			standalone = true
+		case "--socket":
+			if i + 1 < len(args) {
+				i += 1
+				socket_override = args[i]
+			}
 		case "--model":
 			if i + 1 < len(args) {
 				i += 1
@@ -125,15 +146,30 @@ main :: proc() {
 	if len(model_override) > 0 do cfg.model = model_override
 	if len(effort_override) > 0 do cfg.effort = effort_override
 
-	sec, ok_key := load_api_key()
-	if !ok_key {
-		print_secret_setup_help()
-		os.exit(1)
+	// Attach to local background daemon if running (unless --standalone was requested)
+	daemon_sock := ""
+	if !standalone {
+		cand := len(socket_override) > 0 ? socket_override : daemon_socket_path(context.temp_allocator)
+		if _, alive := daemon_ping(cand); alive {
+			daemon_sock = strings.clone(cand)
+		}
 	}
-	defer wipe_secret(&sec.key)
 
-	http_init()
-	defer http_shutdown()
+	sec := Secret_Result{}
+	if len(daemon_sock) == 0 {
+		ok_key: bool
+		sec, ok_key = load_api_key()
+		if !ok_key {
+			print_secret_setup_help()
+			os.exit(1)
+		}
+	}
+	defer if len(sec.key) > 0 do wipe_secret(&sec.key)
+
+	if len(daemon_sock) == 0 {
+		http_init()
+	}
+	defer if len(daemon_sock) == 0 do http_shutdown()
 
 	skills := discover_skills(cfg)
 
@@ -171,7 +207,18 @@ main :: proc() {
 			hooks.on_log = stderr_log_proc
 			hooks.on_assistant_msg = headless_assistant_proc
 		}
-		res := run_agent_turn(&sess, sec.key, cfg, final_prompt, should_save, hooks)
+		res: Turn_Result
+		handled := false
+		if len(daemon_sock) > 0 {
+			res, handled = daemon_run_turn(daemon_sock, &sess, cfg, final_prompt, should_save, hooks)
+		}
+		if !handled {
+			if len(sec.key) == 0 {
+				fmt.eprintln("Error: lost connection to melz daemon and no local key loaded")
+				os.exit(1)
+			}
+			res = run_agent_turn(&sess, sec.key, cfg, final_prompt, should_save, hooks)
+		}
 		if json_mode {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "{{\"ok\":%v,\"content\":", res.ok)
@@ -190,5 +237,5 @@ main :: proc() {
 		return
 	}
 
-	run_tui(&sess, sec.key, &cfg, skills, sec.source, do_resume)
+	run_tui(&sess, sec.key, &cfg, skills, sec.source, do_resume, daemon_sock)
 }

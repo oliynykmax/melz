@@ -36,6 +36,8 @@ melz usage [--json] [id]      # token usage & estimated USD spend
 melz doctor                   # check key, tools, skills, and MCP servers
 melz status [--json]          # active config & git status
 melz acp                      # ACP JSON-RPC stdio server
+melz serve                    # persistent background daemon (Unix socket)
+melz service <install|uninstall|start|stop|restart|status>
 melz -p "Summarize git log"   # single-shot headless mode (also reads stdin; --json)
 melz mcp <list|tools|call>    # query stdio MCP servers
 melz subagent <spawn|send|list|kill>

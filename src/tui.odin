@@ -77,6 +77,7 @@ Tui_App :: struct {
 	cfg:             ^Config,
 	skills:          []Skill,
 	sec_src:         Secret_Source,
+	daemon_sock:     string,
 	iq:              ^Input_Queue,
 
 	tool_log:          [dynamic]Tool_Record,
@@ -388,6 +389,9 @@ tui_rerender :: proc(app: ^Tui_App) {
 		if len(git_s) > 0 {
 			fmt.sbprintf(&status_b, " · %s", git_s)
 		}
+		if len(app.daemon_sock) > 0 {
+			strings.write_string(&status_b, " · daemon")
+		}
 		if pending_n > 0 {
 			fmt.sbprintf(&status_b, " · queued %d", pending_n)
 		}
@@ -659,7 +663,7 @@ tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
 		tui_rerender(app)
 	}
 
-	_ = run_agent_turn(app.sess, api_key, app.cfg^, user_input, true, Turn_Hooks{
+	hooks := Turn_Hooks{
 		userdata         = app,
 		on_delta         = tui_delta_cb,
 		on_status        = tui_status_cb,
@@ -669,7 +673,14 @@ tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
 		on_tool_start    = tui_tool_start_cb,
 		on_tool_end      = tui_tool_end_cb,
 		drain_steer      = tui_drain_steer_cb,
-	})
+	}
+	handled := false
+	if len(app.daemon_sock) > 0 {
+		_, handled = daemon_run_turn(app.daemon_sock, app.sess, app.cfg^, user_input, true, hooks)
+	}
+	if !handled {
+		_ = run_agent_turn(app.sess, api_key, app.cfg^, user_input, true, hooks)
+	}
 }
 
 extract_tool_label :: proc(tc: Tool_Call) -> string {
@@ -820,6 +831,7 @@ run_tui :: proc(
 	skills: []Skill,
 	sec_src: Secret_Source,
 	resumed: bool = false,
+	daemon_sock: string = "",
 ) {
 	raw_st := term_enable_raw()
 	defer term_disable_raw(&raw_st)
@@ -834,6 +846,7 @@ run_tui :: proc(
 	app.cfg           = cfg
 	app.skills        = skills
 	app.sec_src       = sec_src
+	app.daemon_sock   = daemon_sock
 	app.iq            = iq
 	app.tool_log      = make([dynamic]Tool_Record, 0, 32)
 	app.ed_sel_anchor = -1

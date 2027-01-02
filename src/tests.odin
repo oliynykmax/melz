@@ -1,7 +1,10 @@
 package main
 
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 @(test)
@@ -251,4 +254,47 @@ test_codemode_quickjs_sandbox :: proc(t: ^testing.T) {
 	err_out := execute_codemode(`throw new Error("boom_qjs");`, context.temp_allocator)
 	testing.expect(t, strings.has_prefix(err_out, "exit_code: 1"), "thrown error should exit 1")
 	testing.expect(t, strings.contains(err_out, "boom_qjs"), "error message should be included")
+}
+
+@(test)
+test_build_systemd_unit :: proc(t: ^testing.T) {
+	unit := build_systemd_unit("/home/dev/.local/bin/melz", context.temp_allocator)
+	testing.expect(t, strings.contains(unit, "[Unit]"), "unit header present")
+	testing.expect(t, strings.contains(unit, "ExecStart=/home/dev/.local/bin/melz serve"), "ExecStart points to melz serve")
+	testing.expect(t, strings.contains(unit, "Restart=on-failure"), "Restart policy present")
+	testing.expect(t, strings.contains(unit, "WantedBy=default.target"), "Install target present")
+}
+
+@(test)
+test_daemon_unix_socket_roundtrip :: proc(t: ^testing.T) {
+	sock := fmt.tprintf("/tmp/melz-test-%d.sock", time.to_unix_nanoseconds(time.now()))
+	defer _ = os.remove(sock)
+
+	lfd, ok_l := daemon_start_listener(sock)
+	testing.expect(t, ok_l, "daemon listener should bind temp socket")
+	if !ok_l do return
+
+	d := Daemon_State{
+		cfg        = default_config(context.temp_allocator),
+		sock_path  = sock,
+		listen_fd  = lfd,
+		started_at = time.now(),
+		sessions   = make(map[string]^Daemon_Session, 4, context.temp_allocator),
+	}
+	srv := thread.create_and_start_with_poly_data(&d, daemon_serve_loop)
+	defer {
+		_ = daemon_shutdown(sock)
+		if srv != nil {
+			thread.join(srv)
+			thread.destroy(srv)
+		}
+	}
+
+	info, ok_p := daemon_ping(sock, context.temp_allocator)
+	testing.expect(t, ok_p, "daemon_ping should succeed")
+	testing.expect(t, info.pid > 0, "daemon pid should be > 0")
+	testing.expect_value(t, info.model, "deepseek-flash")
+	testing.expect_value(t, info.sessions, 0)
+
+	testing.expect(t, daemon_shutdown(sock), "daemon_shutdown should succeed")
 }

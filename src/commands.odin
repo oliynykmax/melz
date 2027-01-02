@@ -268,7 +268,14 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 
 	case "/compact":
 		app_set_status(app, "compacting conversation…")
-		cr := compact_session(sess, api_key, cfg^, arg, context.temp_allocator)
+		cr: Compact_Result
+		handled := false
+		if len(app.daemon_sock) > 0 {
+			cr, handled = daemon_compact(app.daemon_sock, sess, arg, context.temp_allocator)
+		}
+		if !handled {
+			cr = compact_session(sess, api_key, cfg^, arg, context.temp_allocator)
+		}
 		app_clear_stream(app)
 		if len(cr.err) > 0 {
 			renderer_commit(&app.renderer, fmt.tprintf("%s[compact error]%s %s", C_RED, C_RESET, cr.err))
