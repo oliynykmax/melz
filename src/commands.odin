@@ -26,6 +26,7 @@ SLASH_COMMANDS := [?]Slash_Cmd_Def{
 	{"/model",    "<name>",            "Switch active model",                          true},
 	{"/mcp",      "[tools <server>]",  "List configured MCP servers",                  true},
 	{"/copy",     "",                  "Copy last response to clipboard",              false},
+	{"/init",     "[--force] [notes]", "Create AGENTS.md with project context",        true},
 	{"/clear",    "",                  "Start a fresh session",                        false},
 	{"/exit",     "",                  "Save session and quit",                        false},
 }
@@ -425,6 +426,29 @@ handle_slash_command :: proc(line: string, app: ^Tui_App, api_key: string) -> bo
 				fmt.sbprintf(&b, "\n  %-18s %s%s  %s  (%d msgs)", s.id, me, len(s.project_path) > 0 ? fmt.tprintf(" [%s]", compact_home_path(s.project_path)) : "", st, s.msg_count)
 			}
 			renderer_commit(&app.renderer, strings.to_string(b))
+		}
+
+	case "/init":
+		force := false
+		notes := arg
+		if strings.has_prefix(notes, "--force") {
+			force = true
+			notes = strings.trim_space(notes[len("--force"):])
+		} else if strings.has_prefix(notes, "-f") {
+			force = true
+			notes = strings.trim_space(notes[len("-f"):])
+		}
+		root := init_project_root(context.temp_allocator)
+		_, wrote, msg := init_scaffold(root, force, notes, context.temp_allocator)
+		if wrote {
+			// Reload the system prompt so the fresh AGENTS.md applies to the next turn
+			if len(sess.messages) > 0 && sess.messages[0].role == "system" {
+				sess.messages[0].content = build_system_prompt(cfg^, app.skills)
+			}
+			save_session(sess, cfg^)
+			renderer_commit(&app.renderer, fmt.tprintf("%s[init]%s %s", C_GREEN, C_RESET, msg))
+		} else {
+			renderer_commit(&app.renderer, fmt.tprintf("%s[init]%s %s", C_YELLOW, C_RESET, msg))
 		}
 
 	case "/clear", "/new":

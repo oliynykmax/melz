@@ -5,7 +5,7 @@ A native AI coding agent in [Odin](https://odin-lang.org/), backed by DeepSeek (
 - **Two tools:** direct `bash` (no permission prompts, 120s timeout, head+tail truncation with log spill) and sandboxed JS `codemode` for orchestrating MCP servers, subagents, and shell calls without bloating context.
 - **No env vars or key files:** reads the API key from the Linux kernel keyring (`keyctl`) or `fnox`, then wipes it from memory on exit.
 - **Clean TUI:** flicker-free inline renderer, live Markdown, folded tool streaks, `!` shell mode, `Shift+Tab` effort switch, queuing/steering, visual `/resume` picker, and `/undo`.
-- **Zero repo clutter:** all state lives in `~/.config/melz/`. Auto-loads `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`.
+- **Zero repo clutter:** all state lives in `~/.config/melz/`. Auto-loads `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`; `/init` scaffolds an `AGENTS.md` from a scan of the current repo.
 
 ## Build
 

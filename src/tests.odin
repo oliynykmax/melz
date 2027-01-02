@@ -2,6 +2,7 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -513,4 +514,54 @@ test_image_attachment_and_multimodal_json :: proc(t: ^testing.T) {
 	sess_json := strings.to_string(sess_b)
 	testing.expect(t, strings.contains(sess_json, `"images":[`), "Session JSON must persist image metadata")
 	testing.expect(t, !strings.contains(sess_json, "data:image/png;base64,"), "Session JSON must not embed base64 image data")
+}
+
+@(test)
+test_init_agents_md :: proc(t: ^testing.T) {
+	backing := make([]byte, 1 << 20)
+	defer delete(backing)
+	arena: mem.Arena
+	mem.arena_init(&arena, backing)
+	al := mem.arena_allocator(&arena)
+	defer free_all(context.temp_allocator)
+
+	root := fmt.tprintf("/tmp/melz-init-test-%d", time.to_unix_nanoseconds(time.now()))
+	testing.expect(t, os.make_directory_all(root) == nil, "should create temp project")
+	defer _ = os.remove_all(root)
+
+	_ = os.write_entire_file(fmt.tprintf("%s/README.md", root), "# Sample App\n\nA tiny demo service that serves widgets.\n")
+	_ = os.make_directory(fmt.tprintf("%s/src", root))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/main.ts", root), "export const a = 1;\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/src/util.ts", root), "export const b = 2;\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/package.json", root), "{\n  \"name\": \"sample\",\n  \"scripts\": {\n    \"build\": \"tsc\",\n    \"test\": \"vitest run\"\n  }\n}\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/Makefile", root), "build:\n\techo build\n\ntest:\n\techo test\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/.editorconfig", root), "root = true\n\n[*]\nindent_style = space\nindent_size = 2\n")
+
+	path, wrote, msg := init_scaffold(root, false, "", al)
+	testing.expect(t, wrote, "should write AGENTS.md")
+	testing.expect(t, strings.contains(msg, "AGENTS.md"), "message should mention the file")
+
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, err == nil, "AGENTS.md should exist")
+	md := string(data)
+	testing.expect(t, strings.contains(md, "# AGENTS.md"), "has heading")
+	testing.expect(t, strings.contains(md, "Sample App"), "uses README title")
+	testing.expect(t, strings.contains(md, "tiny demo service"), "uses README summary")
+	testing.expect(t, strings.contains(md, "TypeScript (2 files)"), "detects primary language")
+	testing.expect(t, strings.contains(md, "`npm run build`"), "detects npm script")
+	testing.expect(t, strings.contains(md, "`make test`"), "detects make target")
+	testing.expect(t, strings.contains(md, "`space` (size 2)"), "reads .editorconfig")
+	testing.expect(t, strings.contains(md, "`src/` (2 files)"), "lists layout")
+
+	// Never clobbers an existing AGENTS.md unless forced
+	_, wrote2, msg2 := init_scaffold(root, false, "", al)
+	testing.expect(t, !wrote2, "should not overwrite existing AGENTS.md")
+	testing.expect(t, strings.contains(msg2, "--force"), "should point at --force")
+
+	_, wrote3, _ := init_scaffold(root, true, "Extra context here.", al)
+	testing.expect(t, wrote3, "force should overwrite")
+	forced, ferr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, ferr == nil, "forced AGENTS.md should exist")
+	testing.expect(t, strings.contains(string(forced), "## Notes"), "notes arg becomes a Notes section")
+	testing.expect(t, strings.contains(string(forced), "Extra context here."), "notes arg is preserved")
 }
