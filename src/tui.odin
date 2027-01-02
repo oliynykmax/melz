@@ -909,15 +909,22 @@ run_tui :: proc(
 		tui_replay_session(app)
 	}
 
+	// The TTY reader is joined on exit (it polls stop_threads) so no stale reader survives into the
+	// project launcher; the piped reader just runs to EOF and cleans itself up.
+	stdin_t: ^thread.Thread
 	ticker := thread.create_and_start_with_poly_data(app, tui_ticker_proc)
 	defer {
 		sync.atomic_store(&app.stop_threads, true)
 		thread.join(ticker)
 		thread.destroy(ticker)
+		if stdin_t != nil {
+			thread.join(stdin_t)
+			thread.destroy(stdin_t)
+		}
 	}
 
 	if app.renderer.is_tty {
-		_ = thread.create_and_start_with_poly_data(app, raw_stdin_reader_proc, self_cleanup = true)
+		stdin_t = thread.create_and_start_with_poly_data(app, raw_stdin_reader_proc)
 	} else {
 		_ = thread.create_and_start_with_poly_data(app, piped_stdin_reader_proc, self_cleanup = true)
 	}

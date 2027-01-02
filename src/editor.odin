@@ -261,7 +261,9 @@ editor_attach_image :: proc(ed: ^Editor, att: Image_Attachment) {
 
 @(private = "file")
 editor_finish_paste :: proc(ed: ^Editor, app: ^Tui_App) {
-	raw := strings.clone(string(ed.paste_buf[:]), context.temp_allocator)
+	// Terminals send pasted newlines as \r (sometimes \r\n); normalize to \n.
+	crlf_fixed, _ := strings.replace_all(string(ed.paste_buf[:]), "\r\n", "\n", context.temp_allocator)
+	raw, _ := strings.replace_all(crlf_fixed, "\r", "\n", context.temp_allocator)
 	clear(&ed.paste_buf)
 	if len(raw) == 0 do return
 
@@ -376,6 +378,17 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 	for {
 		defer free_all(context.temp_allocator)
 
+		// Wake every 50ms so /projects, /exit and Ctrl+P can stop this thread instead of leaking it
+		// (a leaked reader would keep stealing keystrokes from the project launcher).
+		ready := false
+		for !ready {
+			if sync.atomic_load(&app.stop_threads) do return
+			fds := [1]posix.pollfd{{fd = posix.STDIN_FILENO, events = {.IN}}}
+			rc := posix.poll(raw_data(fds[:]), 1, 50)
+			if rc > 0 do ready = true
+			if rc < 0 && posix.errno() != .EINTR do return
+		}
+
 		n, err := os.read(os.stdin, chunk[:])
 		if n <= 0 || err != nil {
 			sync.mutex_lock(&iq.mu)
@@ -391,9 +404,21 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			b := chunk[i]
 			i += 1
 
+			// Bracketed-paste body: consume raw bytes verbatim until the terminator. This must run before any
+			// escape handling so ESC sequences inside pasted text are never executed and a terminator split
+			// across read() chunks is still found via the buffer suffix.
+			if ed.in_paste {
+				append(&ed.paste_buf, b)
+				if strings.has_suffix(string(ed.paste_buf[:]), "\x1b[201~") {
+					resize(&ed.paste_buf, len(ed.paste_buf) - len("\x1b[201~"))
+					ed.in_paste = false
+					editor_finish_paste(&ed, app)
+				}
+				continue
+			}
+
 			if b == 0x1b {
 				if i >= n {
-					if ed.in_paste do continue
 					// Bare Esc: close settings/session picker if open, otherwise clear selection
 					sync.mutex_lock(&app.ui_mu)
 					was_settings := app.settings_open
@@ -443,13 +468,6 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 						if term_ch == '~' && seq == "200" {
 							ed.in_paste = true
 							clear(&ed.paste_buf)
-							continue
-						}
-						if term_ch == '~' && seq == "201" {
-							if ed.in_paste {
-								ed.in_paste = false
-								editor_finish_paste(&ed, app)
-							}
 							continue
 						}
 
@@ -565,11 +583,6 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 						}
 					}
 				}
-				continue
-			}
-
-			if ed.in_paste {
-				append(&ed.paste_buf, b == '\r' ? '\n' : b)
 				continue
 			}
 
@@ -800,6 +813,17 @@ piped_stdin_reader_proc :: proc(app: ^Tui_App) {
 	chunk: [4096]byte
 	for {
 		defer free_all(context.temp_allocator)
+
+		// Wake every 50ms so /projects, /exit and Ctrl+P can stop this thread instead of leaking it
+		// (a leaked reader would keep stealing keystrokes from the project launcher).
+		ready := false
+		for !ready {
+			if sync.atomic_load(&app.stop_threads) do return
+			fds := [1]posix.pollfd{{fd = posix.STDIN_FILENO, events = {.IN}}}
+			rc := posix.poll(raw_data(fds[:]), 1, 50)
+			if rc > 0 do ready = true
+			if rc < 0 && posix.errno() != .EINTR do return
+		}
 
 		n, err := os.read(os.stdin, chunk[:])
 		if n > 0 {
