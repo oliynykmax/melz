@@ -411,3 +411,66 @@ test_settings_menu_and_trimmed_slash_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(lines), SETTINGS_COUNT + 2)
 	testing.expect(t, strings.contains(lines[3], "Show thinking (Ctrl+O)"), "thinking row should advertise Ctrl+O")
 }
+
+@(test)
+test_paste_collapse_and_expand :: proc(t: ^testing.T) {
+	// Small paste does not collapse
+	c0, _ := should_collapse_paste("line 1\nline 2", 1, context.temp_allocator)
+	testing.expect(t, !c0, "2-line short paste should not collapse")
+
+	// 4+ line paste collapses with line count
+	multi := "l1\nl2\nl3\nl4\nl5"
+	c1, tok1 := should_collapse_paste(multi, 1, context.temp_allocator)
+	testing.expect(t, c1, "5-line paste should collapse")
+	testing.expect_value(t, tok1, "[Pasted text #1 · 5 lines]")
+
+	// 300+ char single-line paste collapses with char count
+	long_line := strings.repeat("a", 320, context.temp_allocator)
+	c2, tok2 := should_collapse_paste(long_line, 2, context.temp_allocator)
+	testing.expect(t, c2, "320-char single line should collapse")
+	testing.expect_value(t, tok2, "[Pasted text #2 · 320 chars]")
+
+	blobs := []Paste_Blob{
+		{token = tok1, raw = multi},
+		{token = tok2, raw = long_line},
+	}
+	display := fmt.tprintf("check %s and %s please", tok1, tok2)
+	expanded := expand_paste_tokens(display, blobs, context.temp_allocator)
+	testing.expect_value(t, expanded, fmt.tprintf("check %s and %s please", multi, long_line))
+}
+
+@(test)
+test_image_attachment_and_multimodal_json :: proc(t: ^testing.T) {
+	img_path := fmt.tprintf("/tmp/melz test %d.png", time.to_unix_nanoseconds(time.now()))
+	defer _ = os.remove(img_path)
+
+	// Minimal valid PNG header bytes
+	png_bytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52}
+	err_w := os.write_entire_file(img_path, png_bytes)
+	testing.expect(t, err_w == nil, "should write temp PNG")
+
+	escaped, _ := strings.replace_all(img_path, " ", "\\ ", context.temp_allocator)
+	testing.expect_value(t, clean_pasted_path(fmt.tprintf("'%s'", img_path), context.temp_allocator), img_path)
+	testing.expect_value(t, clean_pasted_path(fmt.tprintf("file://%s", img_path), context.temp_allocator), img_path)
+	testing.expect_value(t, clean_pasted_path(escaped, context.temp_allocator), img_path)
+
+	att, err_l := load_image_attachment(img_path, context.temp_allocator)
+	testing.expect_value(t, err_l, "")
+	testing.expect_value(t, att.mime_type, "image/png")
+
+	msgs := []Message{
+		{role = "user", content = "what is this?", images = []Image_Attachment{att}},
+	}
+
+	api_b := strings.builder_make(context.temp_allocator)
+	write_messages_json(&api_b, msgs, true)
+	api_json := strings.to_string(api_b)
+	testing.expect(t, strings.contains(api_json, `"type":"image_url"`), "API payload must include image_url content block")
+	testing.expect(t, strings.contains(api_json, `"data:image/png;base64,`), "API payload must include base64 data URL")
+
+	sess_b := strings.builder_make(context.temp_allocator)
+	write_messages_json(&sess_b, msgs, false)
+	sess_json := strings.to_string(sess_b)
+	testing.expect(t, strings.contains(sess_json, `"images":[`), "Session JSON must persist image metadata")
+	testing.expect(t, !strings.contains(sess_json, "data:image/png;base64,"), "Session JSON must not embed base64 image data")
+}

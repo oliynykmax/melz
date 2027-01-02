@@ -32,6 +32,7 @@ print_cli_help :: proc() {
 	fmt.println("  --save                            Also persist session in -p mode")
 	fmt.println("  --model <name>                    Override model (default: deepseek-flash)")
 	fmt.println("  --effort <level>                  Override reasoning effort (none|low|medium|high)")
+	fmt.println("  -i, --image <path>                Attach image file in -p mode (repeatable)")
 	fmt.println("  -h, --help                        Show this help")
 }
 
@@ -103,6 +104,7 @@ main :: proc() {
 	socket_override := ""
 	model_override := ""
 	effort_override := ""
+	cli_images := make([dynamic]Image_Attachment, 0, 4, context.temp_allocator)
 
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
@@ -143,6 +145,16 @@ main :: proc() {
 			if i + 1 < len(args) {
 				i += 1
 				effort_override = args[i]
+			}
+		case "-i", "--image":
+			if i + 1 < len(args) {
+				i += 1
+				att, ierr := load_image_attachment(args[i], context.temp_allocator)
+				if len(ierr) > 0 {
+					fmt.eprintf("Error: %s\n", ierr)
+					os.exit(1)
+				}
+				append(&cli_images, att)
 			}
 		case:
 			fmt.eprintf("Unknown argument: %s\n", a)
@@ -214,17 +226,18 @@ main :: proc() {
 			hooks.on_log = stderr_log_proc
 			hooks.on_assistant_msg = headless_assistant_proc
 		}
+		final_imgs := extract_inline_images(final_prompt, cli_images[:], context.temp_allocator)
 		res: Turn_Result
 		handled := false
 		if len(daemon_sock) > 0 {
-			res, handled = daemon_run_turn(daemon_sock, &sess, cfg, final_prompt, should_save, hooks)
+			res, handled = daemon_run_turn(daemon_sock, &sess, cfg, final_prompt, should_save, hooks, "", final_imgs)
 		}
 		if !handled {
 			if len(sec.key) == 0 {
 				fmt.eprintln("Error: lost connection to melz daemon and no local key loaded")
 				os.exit(1)
 			}
-			res = run_agent_turn(&sess, sec.key, cfg, final_prompt, should_save, hooks)
+			res = run_agent_turn(&sess, sec.key, cfg, final_prompt, should_save, hooks, final_imgs)
 		}
 		if json_mode {
 			b := strings.builder_make(context.temp_allocator)

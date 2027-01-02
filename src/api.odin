@@ -20,6 +20,7 @@ Tool_Call :: struct {
 Message :: struct {
 	role:              string, // "system", "user", "assistant", "tool"
 	content:           string,
+	images:            []Image_Attachment, // attached pictures; sent as data URLs in API mode, metadata in session JSON
 	reasoning_content: string, // persisted locally for display/resume; stripped on prior turns when sending to API
 	tool_call_id:      string,
 	tool_calls:        []Tool_Call,
@@ -106,6 +107,31 @@ write_messages_json :: proc(b: ^strings.Builder, messages: []Message, api_format
 				}
 			}
 			strings.write_byte(b, ']')
+		} else if len(msg.images) > 0 {
+			if api_format {
+				strings.write_string(b, `,"content":[`)
+				txt := len(msg.content) > 0 ? msg.content : "Describe the attached image(s)."
+				strings.write_string(b, `{"type":"text","text":`)
+				write_json_string(b, txt)
+				strings.write_byte(b, '}')
+				for img in msg.images {
+					if data_url, ok := image_to_data_url(img, context.temp_allocator); ok {
+						strings.write_string(b, `,{"type":"image_url","image_url":{"url":`)
+						write_json_string(b, data_url)
+						strings.write_string(b, `}}`)
+					} else {
+						strings.write_string(b, `,{"type":"text","text":`)
+						write_json_string(b, fmt.tprintf("[Image unavailable: %s]", img.label))
+						strings.write_byte(b, '}')
+					}
+				}
+				strings.write_byte(b, ']')
+			} else {
+				strings.write_string(b, `,"content":`)
+				write_json_string(b, msg.content)
+				strings.write_string(b, `,"images":`)
+				write_images_json(b, msg.images)
+			}
 		} else {
 			content_out := msg.content
 			if msg.role == "tool" {

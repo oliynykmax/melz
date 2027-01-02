@@ -53,7 +53,7 @@ format_help :: proc() -> string {
 		fmt.sbprintf(&b, "  %-28s %s\n", sig, cmd.desc)
 	}
 	strings.write_string(&b, "  !<command>                   Run a bash command directly (shell mode)\n")
-	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · Shift+Tab effort · Ctrl+O thinking · Ctrl+P projects · ↑/↓ history · Shift+←/→ copy · 2×Ctrl+C exit", C_DIM, C_RESET)
+	fmt.sbprintf(&b, "%sKeys:%s Tab autocomplete · Shift+Tab effort · Ctrl+O thinking · Ctrl+P projects · Ctrl+V image · ↑/↓ history · Shift+←/→ copy · 2×Ctrl+C exit", C_DIM, C_RESET)
 	return strings.to_string(b)
 }
 

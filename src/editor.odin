@@ -16,7 +16,7 @@ history_file_path :: proc() -> string {
 Input_Queue :: struct {
 	mu:      sync.Mutex,
 	cond:    sync.Cond,
-	pending: [dynamic]string,
+	pending: [dynamic]Queued_Prompt,
 	steer:   [dynamic]string,
 	busy:    bool,
 	eof:     bool,
@@ -36,7 +36,7 @@ iq_counts :: proc(iq: ^Input_Queue) -> (pending: int, steer: int, busy: bool) {
 	return len(iq.pending), len(iq.steer), iq.busy
 }
 
-iq_pop_next :: proc(iq: ^Input_Queue) -> (line: string, from_queue: bool, ok: bool) {
+iq_pop_next :: proc(iq: ^Input_Queue) -> (prompt: Queued_Prompt, from_queue: bool, ok: bool) {
 	sync.mutex_lock(&iq.mu)
 	defer sync.mutex_unlock(&iq.mu)
 
@@ -50,7 +50,7 @@ iq_pop_next :: proc(iq: ^Input_Queue) -> (line: string, from_queue: bool, ok: bo
 		sync.cond_wait(&iq.cond, &iq.mu)
 	}
 	if len(iq.pending) == 0 {
-		return "", false, false
+		return {}, false, false
 	}
 	msg := iq.pending[0]
 	ordered_remove(&iq.pending, 0)
@@ -158,6 +158,12 @@ Editor :: struct {
 	cursor:       int, // always aligned on a UTF-8 rune boundary
 	sel_anchor:   int, // -1 when no selection
 	in_paste:     bool,
+	paste_buf:    [dynamic]byte,
+	pastes:       [dynamic]Paste_Blob,
+	paste_seq:    int,
+	images:       [dynamic]Image_Attachment,
+	image_tokens: [dynamic]string,
+	image_seq:    int,
 	hist:         [dynamic]string,
 	hist_idx:     int,
 	ac_idx:       int, // selected index in slash autocomplete popup
@@ -210,6 +216,103 @@ editor_insert_byte :: proc(ed: ^Editor, b: byte) {
 }
 
 @(private = "file")
+editor_insert_string :: proc(ed: ^Editor, s: string) {
+	editor_clear_sel(ed)
+	for i := 0; i < len(s); i += 1 {
+		editor_insert_byte(ed, s[i])
+	}
+}
+
+@(private = "file")
+editor_clear_attachments :: proc(ed: ^Editor) {
+	for p in ed.pastes {
+		delete(p.token)
+		delete(p.raw)
+	}
+	clear(&ed.pastes)
+	ed.paste_seq = 0
+
+	for img in ed.images {
+		delete(img.path)
+		delete(img.mime_type)
+		delete(img.label)
+	}
+	clear(&ed.images)
+
+	for tok in ed.image_tokens {
+		delete(tok)
+	}
+	clear(&ed.image_tokens)
+	ed.image_seq = 0
+}
+
+@(private = "file")
+editor_attach_image :: proc(ed: ^Editor, att: Image_Attachment) {
+	ed.image_seq += 1
+	token := fmt.aprintf("[Image #%d · %s]", ed.image_seq, att.label)
+	append(&ed.images, att)
+	append(&ed.image_tokens, token)
+	if ed.cursor > 0 && ed.buf[ed.cursor - 1] != ' ' && ed.buf[ed.cursor - 1] != '\n' {
+		editor_insert_byte(ed, ' ')
+	}
+	editor_insert_string(ed, token)
+	editor_insert_byte(ed, ' ')
+}
+
+@(private = "file")
+editor_finish_paste :: proc(ed: ^Editor, app: ^Tui_App) {
+	raw := strings.clone(string(ed.paste_buf[:]), context.temp_allocator)
+	clear(&ed.paste_buf)
+	if len(raw) == 0 do return
+
+	// If the pasted payload is a single local image file path (e.g. drag-and-drop), attach it directly.
+	cleaned := clean_pasted_path(raw, context.temp_allocator)
+	if len(cleaned) > 0 {
+		if _, ok_m := image_mime_for_path(cleaned); ok_m && os.exists(cleaned) {
+			att, err := load_image_attachment(cleaned, context.allocator)
+			if len(err) == 0 {
+				editor_attach_image(ed, att)
+				return
+			}
+			renderer_commit(&app.renderer, fmt.tprintf("%s[image]%s %s", C_YELLOW, C_RESET, err))
+			delete(err)
+			return
+		}
+	}
+
+	if collapse, tok := should_collapse_paste(raw, ed.paste_seq + 1, context.temp_allocator); collapse {
+		ed.paste_seq += 1
+		append(&ed.pastes, Paste_Blob{
+			token = strings.clone(tok),
+			raw   = strings.clone(raw),
+		})
+		editor_insert_string(ed, tok)
+		return
+	}
+
+	editor_insert_string(ed, raw)
+}
+
+@(private = "file")
+editor_try_atomic_backspace :: proc(ed: ^Editor) -> bool {
+	if ed.cursor <= 0 do return false
+	prefix := string(ed.buf[:ed.cursor])
+	for p in ed.pastes {
+		if len(p.token) > 0 && strings.has_suffix(prefix, p.token) {
+			editor_delete_range(ed, ed.cursor - len(p.token), ed.cursor)
+			return true
+		}
+	}
+	for tok in ed.image_tokens {
+		if len(tok) > 0 && strings.has_suffix(prefix, tok) {
+			editor_delete_range(ed, ed.cursor - len(tok), ed.cursor)
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
 editor_delete_range :: proc(ed: ^Editor, lo, hi: int) {
 	if lo < 0 || hi <= lo || hi > len(ed.buf) do return
 	remove_range(&ed.buf, lo, hi)
@@ -259,13 +362,17 @@ editor_sync_to_app :: proc(app: ^Tui_App, ed: ^Editor) {
 raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 	iq := app.iq
 	ed := Editor{
-		buf        = make([dynamic]byte, 0, 256),
-		sel_anchor = -1,
-		hist       = load_history(),
+		buf          = make([dynamic]byte, 0, 256),
+		paste_buf    = make([dynamic]byte, 0, 1024),
+		pastes       = make([dynamic]Paste_Blob, 0, 8),
+		images       = make([dynamic]Image_Attachment, 0, 4),
+		image_tokens = make([dynamic]string, 0, 4),
+		sel_anchor   = -1,
+		hist         = load_history(),
 	}
 	ed.hist_idx = len(ed.hist)
 
-	chunk: [256]byte
+	chunk: [4096]byte
 	for {
 		defer free_all(context.temp_allocator)
 
@@ -286,6 +393,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 
 			if b == 0x1b {
 				if i >= n {
+					if ed.in_paste do continue
 					// Bare Esc: close settings/session picker if open, otherwise clear selection
 					sync.mutex_lock(&app.ui_mu)
 					was_settings := app.settings_open
@@ -334,10 +442,14 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 
 						if term_ch == '~' && seq == "200" {
 							ed.in_paste = true
+							clear(&ed.paste_buf)
 							continue
 						}
 						if term_ch == '~' && seq == "201" {
-							ed.in_paste = false
+							if ed.in_paste {
+								ed.in_paste = false
+								editor_finish_paste(&ed, app)
+							}
 							continue
 						}
 
@@ -457,7 +569,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			}
 
 			if ed.in_paste {
-				editor_insert_byte(&ed, b == '\r' ? '\n' : b)
+				append(&ed.paste_buf, b == '\r' ? '\n' : b)
 				continue
 			}
 
@@ -495,6 +607,7 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 					clear(&ed.buf)
 					ed.cursor = 0
 					editor_clear_sel(&ed)
+					editor_clear_attachments(&ed)
 				} else {
 					now := time.now()
 					if ed.ctrl_c_armed && time.duration_seconds(time.diff(ed.last_ctrl_c, now)) <= 2.0 {
@@ -547,6 +660,15 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			case 0x0f: // Ctrl+O -> toggle displaying model thinking
 				tui_toggle_thinking(app)
 
+			case 0x16: // Ctrl+V -> paste image from clipboard (wl-paste / xclip)
+				att, err := read_clipboard_image(context.allocator)
+				if len(err) > 0 {
+					renderer_commit(&app.renderer, fmt.tprintf("%s[paste image]%s %s", C_DIM, C_RESET, err))
+					delete(err)
+				} else {
+					editor_attach_image(&ed, att)
+				}
+
 			case 0x10: // Ctrl+P -> detach to project launcher (keeps daemon turn running!)
 				sync.mutex_lock(&iq.mu)
 				busy := iq.busy
@@ -586,9 +708,9 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 			case 0x0a:
 				editor_insert_byte(&ed, '\n')
 
-			case 0x7f, 0x08: // UTF-8 safe Backspace
+			case 0x7f, 0x08: // UTF-8 safe Backspace (deletes collapsed paste/image chips atomically)
 				editor_clear_sel(&ed)
-				if ed.cursor > 0 {
+				if !editor_try_atomic_backspace(&ed) && ed.cursor > 0 {
 					start := prev_rune_start(ed.buf[:], ed.cursor)
 					editor_delete_range(&ed, start, ed.cursor)
 				}
@@ -623,22 +745,39 @@ raw_stdin_reader_proc :: proc(app: ^Tui_App) {
 				}
 				sync.mutex_unlock(&app.ui_mu)
 
-				line := strings.trim_space(string(ed.buf[:]))
+				display := strings.trim_space(string(ed.buf[:]))
 				// If user hit Enter on a partial slash command (e.g. "/comp"), resolve to highlighted match
-				if matches := match_slash_commands(line, context.temp_allocator); len(matches) > 0 {
-					idx := clamp(ed.ac_idx, 0, len(matches) - 1)
-					if matches[idx].name != line {
-						line = matches[idx].name
+				if len(ed.pastes) == 0 && len(ed.images) == 0 {
+					if matches := match_slash_commands(display, context.temp_allocator); len(matches) > 0 {
+						idx := clamp(ed.ac_idx, 0, len(matches) - 1)
+						if matches[idx].name != display {
+							display = matches[idx].name
+						}
 					}
 				}
+				display_copy := strings.clone(display, context.temp_allocator)
+				expanded := expand_paste_tokens(display_copy, ed.pastes[:], context.temp_allocator)
+				active_imgs := make([dynamic]Image_Attachment, 0, len(ed.images), context.temp_allocator)
+				for tok, k in ed.image_tokens {
+					if len(tok) > 0 && strings.contains(display_copy, tok) {
+						append(&active_imgs, ed.images[k])
+					}
+				}
+				final_imgs := extract_inline_images(expanded, active_imgs[:], context.temp_allocator)
+
 				clear(&ed.buf)
 				ed.cursor = 0
 				ed.ac_idx = 0
 				editor_clear_sel(&ed)
-				if len(line) == 0 do continue
-				append_history(&ed.hist, line)
+				editor_clear_attachments(&ed)
+				if len(display_copy) == 0 do continue
+				append_history(&ed.hist, display_copy)
 				ed.hist_idx = len(ed.hist)
-				iq_submit_line(app, line)
+				iq_submit_prompt(app, Queued_Prompt{
+					display = display_copy,
+					text    = expanded,
+					images  = final_imgs,
+				})
 
 			case:
 				if b >= 0x20 {
@@ -689,34 +828,46 @@ piped_stdin_reader_proc :: proc(app: ^Tui_App) {
 }
 
 iq_submit_line :: proc(app: ^Tui_App, line: string) {
+	iq_submit_prompt(app, Queued_Prompt{display = line, text = line})
+}
+
+iq_submit_prompt :: proc(app: ^Tui_App, prompt: Queued_Prompt) {
 	iq := app.iq
 	sync.mutex_lock(&iq.mu)
 	if iq.busy {
-		if strings.has_prefix(line, ">") && len(line) > 1 {
-			msg := strings.clone(strings.trim_space(line[1:]))
+		if strings.has_prefix(prompt.text, ">") && len(prompt.text) > 1 {
+			msg := strings.clone(strings.trim_space(prompt.text[1:]))
 			append(&iq.steer, msg)
 			sync.mutex_unlock(&iq.mu)
 			renderer_commit(&app.renderer, fmt.tprintf("%s[steer queued]%s %s", C_MAGENTA, C_RESET, msg))
 			tui_rerender(app)
 			return
-		} else if strings.has_prefix(line, "/steer ") && len(line) > 7 {
-			msg := strings.clone(strings.trim_space(line[7:]))
+		} else if strings.has_prefix(prompt.text, "/steer ") && len(prompt.text) > 7 {
+			msg := strings.clone(strings.trim_space(prompt.text[7:]))
 			append(&iq.steer, msg)
 			sync.mutex_unlock(&iq.mu)
 			renderer_commit(&app.renderer, fmt.tprintf("%s[steer queued]%s %s", C_MAGENTA, C_RESET, msg))
 			tui_rerender(app)
 			return
 		} else {
-			msg := strings.clone(line)
-			append(&iq.pending, msg)
+			qp := Queued_Prompt{
+				display = strings.clone(prompt.display),
+				text    = strings.clone(prompt.text),
+				images  = clone_image_attachments(prompt.images),
+			}
+			append(&iq.pending, qp)
 			qlen := len(iq.pending)
 			sync.mutex_unlock(&iq.mu)
-			renderer_commit(&app.renderer, fmt.tprintf("%s[queued #%d]%s %s", C_YELLOW, qlen, C_RESET, msg))
+			renderer_commit(&app.renderer, fmt.tprintf("%s[queued #%d]%s %s", C_YELLOW, qlen, C_RESET, qp.display))
 			tui_rerender(app)
 			return
 		}
 	} else {
-		append(&iq.pending, strings.clone(line))
+		append(&iq.pending, Queued_Prompt{
+			display = strings.clone(prompt.display),
+			text    = strings.clone(prompt.text),
+			images  = clone_image_attachments(prompt.images),
+		})
 		sync.cond_signal(&iq.cond)
 	}
 	sync.mutex_unlock(&iq.mu)

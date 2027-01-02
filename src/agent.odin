@@ -49,6 +49,7 @@ run_agent_turn :: proc(
 	user_input: string,
 	save_on_finish: bool,
 	hooks: Turn_Hooks,
+	images: []Image_Attachment = nil,
 ) -> Turn_Result {
 	set_turn_cancelled(false)
 	defer {
@@ -60,6 +61,7 @@ run_agent_turn :: proc(
 	append(&sess.messages, Message{
 		role    = strings.clone("user"),
 		content = strings.clone(user_input),
+		images  = clone_image_attachments(images),
 	})
 
 	last_content := ""

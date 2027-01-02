@@ -413,6 +413,7 @@ daemon_run_turn :: proc(
 	save_on_finish: bool,
 	hooks: Turn_Hooks,
 	project_path: string = "",
+	images: []Image_Attachment = nil,
 ) -> (Turn_Result, bool) {
 	if save_on_finish {
 		save_session(sess, cfg)
@@ -441,6 +442,10 @@ daemon_run_turn :: proc(
 	write_json_string(&b, sess.effort)
 	strings.write_string(&b, `,"project_path":`)
 	write_json_string(&b, proj)
+	if len(images) > 0 {
+		strings.write_string(&b, `,"images":`)
+		write_images_json(&b, images)
+	}
 	fmt.sbprintf(&b, `,"save":%v}}`, save_on_finish)
 
 	if !unix_write_line(fd, strings.to_string(b)) do return {}, false

@@ -68,7 +68,7 @@ generate_session_id :: proc(allocator := context.allocator) -> string {
 estimate_session_tokens :: proc(sess: ^Session) -> int {
 	chars := 0
 	for m in sess.messages {
-		chars += len(m.content) + 16
+		chars += len(m.content) + 16 + len(m.images) * 4000
 		for tc in m.tool_calls {
 			chars += len(tc.name) + len(tc.arguments) + 24
 		}
@@ -332,6 +332,9 @@ load_session :: proc(cfg: Config, id: string, allocator := context.allocator) ->
 			if s, ok_s := json_str(mobj, "content"); ok_s do msg.content = strings.clone(s, allocator)
 			if s, ok_s := json_str(mobj, "reasoning_content"); ok_s do msg.reasoning_content = strings.clone(s, allocator)
 			if s, ok_s := json_str(mobj, "tool_call_id"); ok_s do msg.tool_call_id = strings.clone(s, allocator)
+			if imgs, ok_i := mobj["images"].(json.Array); ok_i && len(imgs) > 0 {
+				msg.images = parse_images_json_array(imgs, allocator)
+			}
 			if tcs, ok_t := mobj["tool_calls"].(json.Array); ok_t && len(tcs) > 0 {
 				calls := make([dynamic]Tool_Call, 0, len(tcs), allocator)
 				for tv in tcs {

@@ -318,10 +318,11 @@ daemon_status_cb :: proc(msg: string, ud: rawptr) {
 
 @(private = "file")
 Daemon_Turn_Task :: struct {
-	d:     ^Daemon_State,
-	ds:    ^Daemon_Session,
-	input: string,
-	save:  bool,
+	d:      ^Daemon_State,
+	ds:     ^Daemon_Session,
+	input:  string,
+	images: []Image_Attachment,
+	save:   bool,
 }
 
 @(private = "file")
@@ -329,6 +330,7 @@ daemon_turn_worker :: proc(task: ^Daemon_Turn_Task) {
 	defer free_all(context.temp_allocator)
 	defer {
 		delete(task.input)
+		if len(task.images) > 0 do delete_image_attachments(task.images)
 		free(task)
 	}
 	d := task.d
@@ -355,7 +357,7 @@ daemon_turn_worker :: proc(task: ^Daemon_Turn_Task) {
 		on_tool_start    = daemon_tool_start_cb,
 		on_tool_end      = daemon_tool_end_cb,
 		drain_steer      = daemon_drain_steer_cb,
-	})
+	}, task.images)
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"type":"done","ok":%v,"cancelled":%v,"session_id":`, res.ok, res.cancelled)
@@ -375,7 +377,14 @@ daemon_turn_worker :: proc(task: ^Daemon_Turn_Task) {
 }
 
 @(private = "file")
-daemon_spawn_turn :: proc(d: ^Daemon_State, ds: ^Daemon_Session, input: string, save: bool, initial_fd: c.int) -> bool {
+daemon_spawn_turn :: proc(
+	d: ^Daemon_State,
+	ds: ^Daemon_Session,
+	input: string,
+	save: bool,
+	initial_fd: c.int,
+	images: []Image_Attachment = nil,
+) -> bool {
 	sync.mutex_lock(&ds.mu)
 	if ds.busy {
 		sync.mutex_unlock(&ds.mu)
@@ -393,6 +402,7 @@ daemon_spawn_turn :: proc(d: ^Daemon_State, ds: ^Daemon_Session, input: string, 
 	tt.d = d
 	tt.ds = ds
 	tt.input = strings.clone(input)
+	tt.images = clone_image_attachments(images)
 	tt.save = save
 	t := thread.create_and_start_with_poly_data(tt, daemon_turn_worker, self_cleanup = true)
 	if t == nil {
@@ -401,6 +411,7 @@ daemon_spawn_turn :: proc(d: ^Daemon_State, ds: ^Daemon_Session, input: string, 
 		sync.mutex_unlock(&ds.mu)
 		daemon_close_all_subscribers(ds)
 		delete(tt.input)
+		if len(tt.images) > 0 do delete_image_attachments(tt.images)
 		free(tt)
 		return false
 	}
@@ -725,9 +736,13 @@ daemon_handle_client :: proc(task: ^Client_Conn_Task) {
 		effort, _ := json_str(obj, "effort")
 		proj, _ := json_str(obj, "project_path")
 		save := json_bool(obj, "save", true)
+		var_images: []Image_Attachment
+		if imgs_arr, ok_imgs := obj["images"].(json.Array); ok_imgs && len(imgs_arr) > 0 {
+			var_images = parse_images_json_array(imgs_arr, context.temp_allocator)
+		}
 		ds := daemon_get_or_load_session(d, sid, model, effort, proj)
 
-		if !daemon_spawn_turn(d, ds, input, save, fd) {
+		if !daemon_spawn_turn(d, ds, input, save, fd, var_images) {
 			_ = unix_write_line(fd, `{"type":"error","error":"session is already running a turn"}`)
 			return
 		}

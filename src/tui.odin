@@ -670,7 +670,7 @@ tui_drain_steer_cb :: proc(ud: rawptr) -> []string {
 	return iq_drain_steer(app.iq, context.temp_allocator)
 }
 
-tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
+tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string, images: []Image_Attachment = nil) {
 	app.last_snapshot = git_capture_snapshot(len(app.sess.messages))
 	sync.mutex_lock(&app.ui_mu)
 	app.busy_started_at = time.now()
@@ -696,10 +696,10 @@ tui_run_turn :: proc(app: ^Tui_App, api_key: string, user_input: string) {
 	}
 	handled := false
 	if len(app.daemon_sock) > 0 {
-		_, handled = daemon_run_turn(app.daemon_sock, app.sess, app.cfg^, user_input, true, hooks, app.project_path)
+		_, handled = daemon_run_turn(app.daemon_sock, app.sess, app.cfg^, user_input, true, hooks, app.project_path, images)
 	}
 	if !handled {
-		_ = run_agent_turn(app.sess, api_key, app.cfg^, user_input, true, hooks)
+		_ = run_agent_turn(app.sess, api_key, app.cfg^, user_input, true, hooks, images)
 	}
 }
 
@@ -841,6 +841,9 @@ tui_replay_session :: proc(app: ^Tui_App) {
 				fmt.sbprintf(&b, "\n%s%s%s\n", C_DIM, strings.trim_right(render_markdown(m.content, context.temp_allocator), "\n"), C_RESET)
 			} else {
 				fmt.sbprintf(&b, "\n%s%s>%s %s\n", C_BOLD, C_GREEN, C_RESET, m.content)
+				for img in m.images {
+					fmt.sbprintf(&b, "%s  [Image: %s]%s\n", C_DIM, img.label, C_RESET)
+				}
 			}
 		case "assistant":
 			if len(m.content) > 0 || (app.cfg.show_thinking && len(m.reasoning_content) > 0) {
@@ -884,7 +887,7 @@ run_tui :: proc(
 	defer term_disable_raw(&raw_st)
 
 	iq := new(Input_Queue)
-	iq.pending = make([dynamic]string, 0, 8)
+	iq.pending = make([dynamic]Queued_Prompt, 0, 8)
 	iq.steer   = make([dynamic]string, 0, 4)
 
 	app := new(Tui_App)
@@ -942,35 +945,39 @@ run_tui :: proc(
 	for {
 		free_all(context.temp_allocator)
 
-		line, from_queue, ok := iq_pop_next(iq)
+		prompt, from_queue, ok := iq_pop_next(iq)
 		if !ok {
 			save_session(sess, cfg^)
 			if app.want_projects do return true
 			renderer_finish(&app.renderer, fmt.tprintf("%sSaved session %s. Bye!%s", C_DIM, sess.id, C_RESET))
 			return false
 		}
-		defer delete(line)
-
-		if from_queue {
-			renderer_commit(&app.renderer, fmt.tprintf("\n%s[dequeued]%s %s>%s %s", C_YELLOW, C_RESET, C_GREEN, C_RESET, line))
-		} else {
-			renderer_commit(&app.renderer, fmt.tprintf("\n%s%s>%s %s", C_BOLD, C_GREEN, C_RESET, line))
+		defer {
+			delete(prompt.display)
+			delete(prompt.text)
+			if len(prompt.images) > 0 do delete_image_attachments(prompt.images)
 		}
 
-		if strings.has_prefix(line, "!") {
-			shell_cmd := strings.trim_space(line[1:])
+		if from_queue {
+			renderer_commit(&app.renderer, fmt.tprintf("\n%s[dequeued]%s %s>%s %s", C_YELLOW, C_RESET, C_GREEN, C_RESET, prompt.display))
+		} else {
+			renderer_commit(&app.renderer, fmt.tprintf("\n%s%s>%s %s", C_BOLD, C_GREEN, C_RESET, prompt.display))
+		}
+
+		if strings.has_prefix(prompt.display, "!") {
+			shell_cmd := strings.trim_space(prompt.display[1:])
 			if len(shell_cmd) > 0 do run_user_shell_cmd(app, shell_cmd)
 			tui_rerender(app)
 			continue
 		}
 
-		if strings.has_prefix(line, "/") {
-			if handle_slash_command(line, app, api_key) do return app.want_projects
+		if strings.has_prefix(prompt.display, "/") {
+			if handle_slash_command(prompt.display, app, api_key) do return app.want_projects
 			tui_rerender(app)
 			continue
 		}
 
-		tui_run_turn(app, api_key, line)
+		tui_run_turn(app, api_key, prompt.text, prompt.images)
 		if app.want_projects {
 			set_turn_detached(false)
 			return true
