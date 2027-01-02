@@ -37,7 +37,14 @@ projects_file_path :: proc(allocator := context.temp_allocator) -> string {
 }
 
 scratch_dir_path :: proc(allocator := context.temp_allocator) -> string {
-	return melz_path("scratch", allocator)
+	if xdg := os.get_env("XDG_CACHE_HOME", context.temp_allocator); len(xdg) > 0 {
+		p, _ := filepath.join({xdg, "melz", "scratch"}, allocator)
+		return p
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 do home = "/tmp"
+	p, _ := filepath.join({home, ".cache", "melz", "scratch"}, allocator)
+	return p
 }
 
 // expand_project_path expands leading "~/" and resolves relative paths against cwd.
@@ -266,7 +273,7 @@ build_tile_cards :: proc(projects: []Project, now_s: i64, allocator := context.t
 		proj_idx = -1,
 		line1    = "◌ No project",
 		line2    = "Scratch workspace",
-		line3    = "~/.config/melz/scratch",
+		line3    = compact_home_path(scratch_dir_path(context.temp_allocator), allocator),
 		line4    = "Quick session",
 		accent   = C_YELLOW,
 	})
