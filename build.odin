@@ -12,22 +12,22 @@ main :: proc() {
 
 	switch cmd {
 	case "build", "release":
-		ensure_quickjs()
+		ensure_odin_js()
 		run({"odin", "build", "src", "-out:melz", "-o:speed"})
 	case "debug":
-		ensure_quickjs()
+		ensure_odin_js()
 		run({"odin", "build", "src", "-out:melz", "-debug"})
 	case "vet":
-		ensure_quickjs()
+		ensure_odin_js()
 		run({"odin", "check", "src", "-vet", "-strict-style"})
 	case "test":
-		ensure_quickjs()
+		ensure_odin_js()
 		run({"odin", "test", "src"})
 	case "run":
-		ensure_quickjs()
+		ensure_odin_js()
 		run({"odin", "run", "src"})
 	case "install":
-		ensure_quickjs()
+		ensure_odin_js()
 		run({"odin", "build", "src", "-out:melz", "-o:speed"})
 		home := os.get_env("HOME", context.temp_allocator)
 		dest_dir, _ := filepath.join({home, ".local", "bin"}, context.temp_allocator)
@@ -51,28 +51,15 @@ main :: proc() {
 		fmt.printf("Installed %s\n", dest)
 	case "clean":
 		_ = os.remove("melz")
-		_ = os.remove("vendor/quickjs/libqjs.a")
-		fmt.println("Cleaned melz and vendor/quickjs/libqjs.a")
+		fmt.println("Cleaned melz")
 	case:
 		fmt.println("Usage: odin run build.odin -file -- [build|debug|vet|test|run|install|clean]")
 		os.exit(1)
 	}
 }
 
-ensure_quickjs :: proc() {
-	if os.exists("vendor/quickjs/libqjs.a") do return
-	fmt.println("Building vendored QuickJS-NG static library...")
-	run({"clang", "-O2", "-fPIC", "-D_GNU_SOURCE", "-c",
-		"vendor/quickjs/quickjs.c",
-		"vendor/quickjs/dtoa.c",
-		"vendor/quickjs/libregexp.c",
-		"vendor/quickjs/libunicode.c",
-	})
-	run({"ar", "rcs", "vendor/quickjs/libqjs.a", "quickjs.o", "dtoa.o", "libregexp.o", "libunicode.o"})
-	_ = os.remove("quickjs.o")
-	_ = os.remove("dtoa.o")
-	_ = os.remove("libregexp.o")
-	_ = os.remove("libunicode.o")
+ensure_odin_js :: proc() {
+	run({"git", "submodule", "update", "--init", "--checkout", "--", "vendor/odin-js"})
 }
 
 run :: proc(command: []string) {

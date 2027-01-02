@@ -9,7 +9,7 @@ A native AI coding agent in [Odin](https://odin-lang.org/), backed by DeepSeek (
 
 ## Build
 
-Requires Odin (`dev-2026-12+`), `clang`, and `libcurl`.
+Requires Odin (`dev-2026-12+`), Git, and `libcurl`. The build initializes the pinned [odin-js](https://github.com/oliynykmax/odin-js) submodule if needed. The codemode integration tests also use Python 3.10+.
 
 ```bash
 odin run build.odin -file -- install   # build & install to ~/.local/bin/melz

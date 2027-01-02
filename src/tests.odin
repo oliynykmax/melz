@@ -229,26 +229,3 @@ test_pricing_and_format_usd :: proc(t: ^testing.T) {
 	testing.expect_value(t, fmt_commas(9_450_305), "9,450,305")
 	testing.expect_value(t, fmt_date_utc(time.to_unix_seconds(off_peak)), "2027-01-01")
 }
-
-@(test)
-test_codemode_quickjs_sandbox :: proc(t: ^testing.T) {
-	// 1. Async/await, console.log, return value, and sandbox isolation (no Node globals)
-	out := execute_codemode(`
-		console.log("isolated:", typeof require, typeof process);
-		const x = await Promise.resolve(21);
-		return x * 2;
-	`, context.temp_allocator)
-	testing.expect(t, strings.has_prefix(out, "exit_code: 0"), "codemode should exit 0")
-	testing.expect(t, strings.contains(out, "isolated: undefined undefined"), "sandbox must not expose Node globals")
-	testing.expect(t, strings.contains(out, "42"), "return value should be printed")
-
-	// 2. Host sh() bridge
-	sh_out := execute_codemode(`return sh("echo QJS_BRIDGE_OK").trim();`, context.temp_allocator)
-	testing.expect(t, strings.has_prefix(sh_out, "exit_code: 0"), "sh bridge should exit 0")
-	testing.expect(t, strings.contains(sh_out, "QJS_BRIDGE_OK"), "sh bridge should return bash output")
-
-	// 3. Runtime exception surfaces with exit_code 1
-	err_out := execute_codemode(`throw new Error("boom_qjs");`, context.temp_allocator)
-	testing.expect(t, strings.has_prefix(err_out, "exit_code: 1"), "thrown error should exit 1")
-	testing.expect(t, strings.contains(err_out, "boom_qjs"), "error message should be included")
-}

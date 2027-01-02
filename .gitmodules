@@ -1,0 +1,3 @@
+[submodule "vendor/odin-js"]
+	path = vendor/odin-js
+	url = https://github.com/oliynykmax/odin-js.git
